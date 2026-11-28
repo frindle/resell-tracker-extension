@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseEgiftPayload, isAllowedEgiftLink, parseEgiftInfo, parseCardText, readCard, egiftPostBody, egiftReport, parseCardTitle, titleFor,
+  botHold, BOT_HOLD_MS,
 } from '../src/lib/egiftCommand.ts';
 
 const LINK = 'https://www.memberedelivery.com/redeem?login=abc123';
@@ -144,4 +145,37 @@ test('payload: runner plan and dryRun', () => {
   assert.ok('error' in parseEgiftPayload(JSON.stringify({ orderId: 7, runner: 'builtin', dryRun: true }), '1'));
   assert.ok('error' in parseEgiftPayload(JSON.stringify({ orderId: 7, runner: 'other' }), '1'));
   assert.ok('error' in parseEgiftPayload(JSON.stringify({ orderId: 7, runner: 'plan', dryRun: 'yes' }), '1'));
+});
+
+test('botHold: no bot check keeps the normal wait', () => {
+  const h = botHold(40_000, 1000, 600_000);
+  assert.equal(h.deadline, 41_000);
+  assert.equal(h.seen(false, 5000), false);
+  assert.equal(h.deadline, 41_000);
+  assert.equal(h.held, false);
+});
+
+test('botHold: a bot check holds from when it first shows, and says so once', () => {
+  const h = botHold(40_000, 0, 600_000);
+  assert.equal(h.seen(true, 10_000), true);
+  assert.equal(h.seen(true, 20_000), false);
+  assert.equal(h.deadline, 610_000);
+  assert.equal(h.held, true);
+});
+
+test('botHold: once the check is gone the normal wait starts over from then', () => {
+  const h = botHold(40_000, 0, 600_000);
+  h.seen(true, 10_000);
+  h.seen(false, 300_000);
+  assert.equal(h.deadline, 340_000);
+  // Later reads without a check do not keep pushing it out.
+  h.seen(false, 330_000);
+  assert.equal(h.deadline, 340_000);
+  // A check that comes back is held for again, up to the first one's hold, and not announced twice.
+  assert.equal(h.seen(true, 335_000), false);
+  assert.equal(h.deadline, 610_000);
+});
+
+test('botHold: the default hold is ten minutes', () => {
+  assert.equal(BOT_HOLD_MS, 600_000);
 });

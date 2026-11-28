@@ -707,12 +707,13 @@
   });
 
   // src/lib/egiftCommand.ts
-  var import_browser_polyfill_min5, EGIFT_HOSTS;
+  var import_browser_polyfill_min5, EGIFT_HOSTS, BOT_HOLD_MS;
   var init_egiftCommand = __esm({
     "src/lib/egiftCommand.ts"() {
       "use strict";
       import_browser_polyfill_min5 = __toESM(require_browser_polyfill_min(), 1);
       EGIFT_HOSTS = ["www.memberedelivery.com"];
+      BOT_HOLD_MS = 10 * 6e4;
     }
   });
 

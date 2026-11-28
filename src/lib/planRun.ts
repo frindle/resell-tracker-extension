@@ -12,7 +12,7 @@ import {
   type WaitStep,
 } from './stepPlan.ts';
 import {
-  MAX_CARDS, egiftErrorCode, egiftPostBody, egiftReport, readCard, titleFor,
+  BOT_HOLD_MS, MAX_CARDS, botHold, egiftErrorCode, egiftPostBody, egiftReport, readCard, titleFor,
   type CardPatterns, type EgiftCard, type EgiftFailure, type EgiftOpened, type EgiftReport,
 } from './egiftCommand.ts';
 
@@ -34,7 +34,11 @@ export interface TabDriver {
   /** POSTs JSON to a tracker path (already resolved from a bundled endpoint name); true when saved. */
   post(path: string, body: unknown): Promise<boolean>;
   keepInTab(tab: number): Promise<void>;
-  /** Closes every tab the run opened or adopted, the camera and the keepalive. Never touches other tabs. */
+  /** Brings a run's tab to the front so a person can get through a bot check there. */
+  showTab?(tab: number): Promise<void>;
+  /** Leaves a run's tab open at the end (one still at a bot check). */
+  keepOpen?(tab: number): void;
+  /** Closes every tab the run opened or adopted (except kept ones), the camera and the keepalive. Never touches other tabs. */
   closeAll(): Promise<void>;
   sleep(ms: number): Promise<void>;
   now(): number;
@@ -169,9 +173,11 @@ export async function runPlan(
     const altAt = list.length;
     if (step.timeoutAlt) list.push(step.timeoutAlt.when);
     const req = conds(list);
-    const deadline = driver.now() + (step.timeoutMs ?? timing.waitMs);
+    // At a bot check the tab is brought forward and the wait holds for a person to get through it.
+    const hold = botHold(step.timeoutMs ?? timing.waitMs, driver.now(), BOT_HOLD_MS);
+    const tag = (m: string): string => (hold.held ? `${m} after botCheck` : m);
     let last: ProbeRes | null = null;
-    while (driver.now() < deadline) {
+    while (driver.now() < hold.deadline) {
       await driver.sleep(timing.pollMs);
       try {
         const r = await driver.probe(t, req);
@@ -181,15 +187,16 @@ export async function runPlan(
           for (const [i, a] of step.any.entries()) {
             if (!holds(a.when, i, r)) continue;
             if (a.opened) st.opened = a.opened;
-            return { flow: { go: a.go }, matched: `any[${i}]:${kindOf(a.when)}` };
+            return { flow: { go: a.go }, matched: tag(`any[${i}]:${kindOf(a.when)}`) };
           }
-        } else if (step.until && holds(step.until, 0, r)) return { flow: 'next', matched: `until:${kindOf(step.until)}` };
+        } else if (step.until && holds(step.until, 0, r)) return { flow: 'next', matched: tag(`until:${kindOf(step.until)}`) };
         if (r.alert && step.alert) return { flow: failFlow(step.alert, step.id), matched: 'alert' };
+        if (hold.seen(!!r.botCheck, driver.now())) await driver.showTab?.(t).catch(() => {});
       } catch { /* still loading or navigating */ }
     }
     let code: string = iter === 0 && step.timeoutFirst ? step.timeoutFirst : step.timeout;
     if (step.timeoutAlt && last && last.hits[altAt]) code = step.timeoutAlt.code;
-    if (last?.botCheck) code = 'bot-check';
+    if (last?.botCheck) { code = 'bot-check'; driver.keepOpen?.(t); }
     return { flow: failFlow(code, step.id), matched: last?.botCheck ? 'botCheck' : 'timeout' };
   }
 

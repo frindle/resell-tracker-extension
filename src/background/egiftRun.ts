@@ -1,5 +1,6 @@
 // SCRAPE_EGIFT: opens an order's Costco eGift delivery link in a background tab, enters the delivery
-// email, reads each card and posts it to the tracker. Every tab it opened is closed. Card numbers,
+// email, reads each card and posts it to the tracker. Every tab it opened is closed, except one left at
+// a bot check nobody got through (it was brought forward for a person and stays open). Card numbers,
 // PINs, the email and the link are never logged or reported: the result is counts only.
 //
 // The portal (mapped 2026-10-05): find-order form (email #p2, "View Digital Code" #submitBtn) ->
@@ -9,11 +10,12 @@
 // (site "costcoEgift"), so a page change ships as a tracker deploy, not an extension release.
 
 import {
-  EGIFT_HOSTS, MAX_CARDS, egiftErrorCode, egiftPostBody, egiftReport, isAllowedEgiftLink, parseEgiftInfo, readCard, titleFor,
+  BOT_HOLD_MS, EGIFT_HOSTS, MAX_CARDS, botHold, egiftErrorCode, egiftPostBody, egiftReport, isAllowedEgiftLink, parseEgiftInfo, readCard, titleFor,
   type EgiftCard, type EgiftCounts, type EgiftFailure, type EgiftOpened, type EgiftReport, type EgiftStep,
 } from '../lib/egiftCommand';
 import { clickNext, clickOpen, enterEmail, keepInTab, pageText, settings, type PageCfg, type Settings } from '../lib/egiftPage';
 import { cardCamera } from './egiftShot';
+import { bringToFront } from './tabFront';
 
 const KEEPALIVE_MS = 20_000;
 
@@ -33,17 +35,25 @@ async function read(tabId: number, c: PageCfg) {
   return res[0]?.result ?? null;
 }
 
-/** Polls until `ok`; on a timeout `hit` is null and `last` is the last state read (for the failure reason). */
-async function waitFor(tabId: number, cfg: Settings, ok: (s: PageState) => boolean, waitMs = cfg.waitMs): Promise<{ hit: PageState | null; last: PageState | null }> {
-  const deadline = Date.now() + waitMs;
+/**
+ * Polls until `ok`; on a timeout `hit` is null and `last` is the last state read (for the failure reason).
+ * At a bot check the tab is brought forward and the wait holds (up to BOT_HOLD_MS) for a person to get
+ * through it; a tab still at the check when the wait ends is added to `keep` and left open.
+ */
+async function waitFor(tabId: number, cfg: Settings, ok: (s: PageState) => boolean, keep: Set<number>, waitMs = cfg.waitMs): Promise<{ hit: PageState | null; last: PageState | null }> {
+  const hold = botHold(waitMs, Date.now(), BOT_HOLD_MS);
   let last: PageState | null = null;
-  while (Date.now() < deadline) {
+  while (Date.now() < hold.deadline) {
     await sleep(cfg.pollMs);
     try {
       const s = await read(tabId, cfg.page);
-      if (s) { last = s; if (ok(s)) return { hit: s, last }; }
+      if (!s) continue;
+      last = s;
+      if (ok(s)) return { hit: s, last };
+      if (hold.seen(!!s.botCheck, Date.now())) await bringToFront(tabId).catch(() => {});
     } catch { /* still loading or navigating */ }
   }
+  if (last?.botCheck) keep.add(tabId);
   return { hit: null, last };
 }
 
@@ -96,6 +106,8 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
   let opened: EgiftOpened | undefined;
   let camera: ReturnType<typeof cardCamera> | null = null;
   const counts: Required<EgiftCounts> = { images: 0, named: 0, mismatched: 0 };
+  /** Tabs left at a bot check: not closed at the end. */
+  const keepTabs = new Set<number>();
   let step: EgiftStep = 'info';
   const card = (s: PageState): EgiftCard | null => readCard(s, cfg.pats);
   try {
@@ -112,7 +124,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
 
     // The portal asks for the address used at Costco before it shows the order.
     step = 'page';
-    const first = await waitFor(tabId, cfg, s => s.hasEmail || s.hasOpen || s.alert || !!card(s));
+    const first = await waitFor(tabId, cfg, s => s.hasEmail || s.hasOpen || s.alert || !!card(s), keepTabs);
     if (!first.hit) return egiftReport(0, 0, timedOut(first.last, 'page-timeout'));
     if (first.hit.hasEmail && !first.hit.hasOpen && !card(first.hit)) {
       step = 'email';
@@ -120,7 +132,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
       await sleep(cfg.stepDelayMs);
     }
     step = 'page';
-    const list = await waitFor(tabId, cfg, s => s.hasOpen || s.alert || !!card(s));
+    const list = await waitFor(tabId, cfg, s => s.hasOpen || s.alert || !!card(s), keepTabs);
     if (!list.hit) return egiftReport(0, 0, timedOut(list.last, list.last?.hasEmail ? 'email-no-response' : 'page-timeout'));
     if (list.hit.alert && !list.hit.hasOpen && !card(list.hit)) return egiftReport(0, 0, 'email-rejected');
     // Brand and value come from the redemption page's per-card titles; the print page does not name them.
@@ -162,7 +174,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
     let lastCode = '';
     while (cards < MAX_CARDS) {
       step = 'page';
-      const got = await waitFor(cardTab, cfg, st => { const c = card(st); return !!c && c.code !== lastCode; });
+      const got = await waitFor(cardTab, cfg, st => { const c = card(st); return !!c && c.code !== lastCode; }, keepTabs);
       if (!got.hit) { failure = cards ? 'ended-early' : timedOut(got.last, 'page-timeout'); break; }
       const c = card(got.hit) as EgiftCard;
       if (cards === 0) total = c.total;
@@ -201,9 +213,9 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
     if (camera) await camera.close().catch(() => {});
     if (tabs) {
       tabs.stop();
-      for (const id of await tabs.portal().catch(() => [])) await chrome.tabs.remove(id).catch(() => {});
+      for (const id of await tabs.portal().catch(() => [])) if (!keepTabs.has(id)) await chrome.tabs.remove(id).catch(() => {});
     }
-    if (tabId != null) await chrome.tabs.remove(tabId).catch(() => {});
+    if (tabId != null && !keepTabs.has(tabId)) await chrome.tabs.remove(tabId).catch(() => {});
     running = false;
   }
 }

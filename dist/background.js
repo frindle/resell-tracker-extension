@@ -1283,6 +1283,34 @@
   // src/lib/egiftCommand.ts
   var EGIFT_HOSTS = ["www.memberedelivery.com"];
   var MAX_CARDS = 50;
+  var BOT_HOLD_MS = 10 * 6e4;
+  function botHold(waitMs2, now, holdMs = BOT_HOLD_MS) {
+    let deadline = now + waitMs2;
+    let since = null;
+    let passed = false;
+    return {
+      get deadline() {
+        return deadline;
+      },
+      get held() {
+        return since != null;
+      },
+      /** One page read: `bot` is whether it shows a bot check. True only the first time one shows. */
+      seen(bot, t) {
+        if (bot) {
+          const first = since == null;
+          if (first) since = t;
+          deadline = Math.max(deadline, since + holdMs);
+          return first;
+        }
+        if (since != null && !passed) {
+          passed = true;
+          deadline = t + waitMs2;
+        }
+        return false;
+      }
+    };
+  }
   function egiftErrorCode(step2, err) {
     const m = err instanceof Error ? err.message : typeof err === "string" ? err : "";
     const kind = /chrome-error:|error page/i.test(m) ? "error-page" : /cannot access|permission/i.test(m) ? "permission" : /no tab with id|tab was closed|tabs cannot be edited/i.test(m) ? "tab-gone" : /frame with id|frame was removed|navigat/i.test(m) ? "navigated" : /failed to fetch|networkerror|load failed/i.test(m) ? "network" : null;
@@ -1612,6 +1640,7 @@
   var SHOT_TIMEOUT_MS = 12e3;
   var MAX_B64 = 54e5;
   var READY_TRIES = 5;
+  var WARM_MS = 500;
   var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
   function within(p, ms) {
     return Promise.race([p, sleep2(ms).then(() => "timeout")]);
@@ -1621,6 +1650,7 @@
     let attached = false;
     let off = typeof chrome.debugger?.attach !== "function";
     let bringForward = false;
+    let warmed = false;
     const onDetach = (src, reason) => {
       if (src.tabId !== tabId) return;
       attached = false;
@@ -1664,7 +1694,13 @@
             attached = true;
             chrome.debugger.onDetach.addListener(onDetach);
           }
-          const rect = await locate(selector);
+          let rect = await locate(selector);
+          if (!warmed) {
+            warmed = true;
+            if (!bringForward && await capture(rect) === "timeout") bringForward = true;
+            await sleep2(WARM_MS);
+            rect = await locate(selector);
+          }
           if (!bringForward) {
             const shot2 = await capture(rect);
             if (shot2 !== "timeout") return shot2;
@@ -1689,6 +1725,13 @@
     };
   }
 
+  // src/background/tabFront.ts
+  async function bringToFront(tabId) {
+    const t = await chrome.tabs.update(tabId, { active: true });
+    if (t?.windowId != null) await chrome.windows.update(t.windowId, { focused: true }).catch(() => {
+    });
+  }
+
   // src/background/egiftRun.ts
   var KEEPALIVE_MS3 = 2e4;
   var running2 = false;
@@ -1708,20 +1751,22 @@
     const res = await chrome.scripting.executeScript({ target: { tabId }, func: pageText, args: [c] });
     return res[0]?.result ?? null;
   }
-  async function waitFor(tabId, cfg, ok, waitMs2 = cfg.waitMs) {
-    const deadline = Date.now() + waitMs2;
+  async function waitFor(tabId, cfg, ok, keep, waitMs2 = cfg.waitMs) {
+    const hold = botHold(waitMs2, Date.now(), BOT_HOLD_MS);
     let last = null;
-    while (Date.now() < deadline) {
+    while (Date.now() < hold.deadline) {
       await sleep3(cfg.pollMs);
       try {
         const s = await read(tabId, cfg.page);
-        if (s) {
-          last = s;
-          if (ok(s)) return { hit: s, last };
-        }
+        if (!s) continue;
+        last = s;
+        if (ok(s)) return { hit: s, last };
+        if (hold.seen(!!s.botCheck, Date.now())) await bringToFront(tabId).catch(() => {
+        });
       } catch {
       }
     }
+    if (last?.botCheck) keep.add(tabId);
     return { hit: null, last };
   }
   var timedOut = (last, otherwise) => last?.botCheck ? "bot-check" : otherwise;
@@ -1770,6 +1815,7 @@
     let opened;
     let camera = null;
     const counts = { images: 0, named: 0, mismatched: 0 };
+    const keepTabs = /* @__PURE__ */ new Set();
     let step2 = "info";
     const card = (s) => readCard(s, cfg.pats);
     try {
@@ -1783,7 +1829,7 @@
       tabId = tab.id;
       if (tabId == null) return egiftReport(0, 0, "error-tab");
       step2 = "page";
-      const first = await waitFor(tabId, cfg, (s) => s.hasEmail || s.hasOpen || s.alert || !!card(s));
+      const first = await waitFor(tabId, cfg, (s) => s.hasEmail || s.hasOpen || s.alert || !!card(s), keepTabs);
       if (!first.hit) return egiftReport(0, 0, timedOut(first.last, "page-timeout"));
       if (first.hit.hasEmail && !first.hit.hasOpen && !card(first.hit)) {
         step2 = "email";
@@ -1791,7 +1837,7 @@
         await sleep3(cfg.stepDelayMs);
       }
       step2 = "page";
-      const list = await waitFor(tabId, cfg, (s) => s.hasOpen || s.alert || !!card(s));
+      const list = await waitFor(tabId, cfg, (s) => s.hasOpen || s.alert || !!card(s), keepTabs);
       if (!list.hit) return egiftReport(0, 0, timedOut(list.last, list.last?.hasEmail ? "email-no-response" : "page-timeout"));
       if (list.hit.alert && !list.hit.hasOpen && !card(list.hit)) return egiftReport(0, 0, "email-rejected");
       const titles = list.hit.titles ?? [];
@@ -1844,7 +1890,7 @@
         const got = await waitFor(cardTab, cfg, (st) => {
           const c2 = card(st);
           return !!c2 && c2.code !== lastCode;
-        });
+        }, keepTabs);
         if (!got.hit) {
           failure = cards ? "ended-early" : timedOut(got.last, "page-timeout");
           break;
@@ -1906,10 +1952,10 @@
       });
       if (tabs) {
         tabs.stop();
-        for (const id of await tabs.portal().catch(() => [])) await chrome.tabs.remove(id).catch(() => {
+        for (const id of await tabs.portal().catch(() => [])) if (!keepTabs.has(id)) await chrome.tabs.remove(id).catch(() => {
         });
       }
-      if (tabId != null) await chrome.tabs.remove(tabId).catch(() => {
+      if (tabId != null && !keepTabs.has(tabId)) await chrome.tabs.remove(tabId).catch(() => {
       });
       running2 = false;
     }
@@ -2562,9 +2608,10 @@
       const altAt = list.length;
       if (step2.timeoutAlt) list.push(step2.timeoutAlt.when);
       const req = conds(list);
-      const deadline = driver.now() + (step2.timeoutMs ?? timing.waitMs);
+      const hold = botHold(step2.timeoutMs ?? timing.waitMs, driver.now(), BOT_HOLD_MS);
+      const tag = (m) => hold.held ? `${m} after botCheck` : m;
       let last = null;
-      while (driver.now() < deadline) {
+      while (driver.now() < hold.deadline) {
         await driver.sleep(timing.pollMs);
         try {
           const r = await driver.probe(t, req);
@@ -2574,16 +2621,21 @@
             for (const [i, a] of step2.any.entries()) {
               if (!holds(a.when, i, r)) continue;
               if (a.opened) st.opened = a.opened;
-              return { flow: { go: a.go }, matched: `any[${i}]:${kindOf(a.when)}` };
+              return { flow: { go: a.go }, matched: tag(`any[${i}]:${kindOf(a.when)}`) };
             }
-          } else if (step2.until && holds(step2.until, 0, r)) return { flow: "next", matched: `until:${kindOf(step2.until)}` };
+          } else if (step2.until && holds(step2.until, 0, r)) return { flow: "next", matched: tag(`until:${kindOf(step2.until)}`) };
           if (r.alert && step2.alert) return { flow: failFlow(step2.alert, step2.id), matched: "alert" };
+          if (hold.seen(!!r.botCheck, driver.now())) await driver.showTab?.(t).catch(() => {
+          });
         } catch {
         }
       }
       let code2 = iter === 0 && step2.timeoutFirst ? step2.timeoutFirst : step2.timeout;
       if (step2.timeoutAlt && last && last.hits[altAt]) code2 = step2.timeoutAlt.code;
-      if (last?.botCheck) code2 = "bot-check";
+      if (last?.botCheck) {
+        code2 = "bot-check";
+        driver.keepOpen?.(t);
+      }
       return { flow: failFlow(code2, step2.id), matched: last?.botCheck ? "botCheck" : "timeout" };
     }
     async function follow(step2, spec) {
@@ -3033,6 +3085,7 @@
       });
     }, KEEPALIVE_MS4);
     const opened = /* @__PURE__ */ new Set();
+    const kept = /* @__PURE__ */ new Set();
     const watchers = [];
     const cameras = /* @__PURE__ */ new Map();
     const run = async (tabId, func, args, world) => {
@@ -3077,6 +3130,12 @@
       async keepInTab(tab) {
         await run(tab, keepInTab, [], "MAIN");
       },
+      async showTab(tab) {
+        if (opened.has(tab)) await bringToFront(tab);
+      },
+      keepOpen(tab) {
+        if (opened.has(tab)) kept.add(tab);
+      },
       async closeAll() {
         clearInterval(keep);
         for (const cam of cameras.values()) await cam.close().catch(() => {
@@ -3086,7 +3145,7 @@
           for (const id of await w.portal().catch(() => [])) opened.add(id);
           w.stop();
         }
-        for (const id of opened) await chrome.tabs.remove(id).catch(() => {
+        for (const id of opened) if (!kept.has(id)) await chrome.tabs.remove(id).catch(() => {
         });
         opened.clear();
       },
