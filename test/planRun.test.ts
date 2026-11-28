@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { BUNDLED_PLANS } from '../src/lib/stepPlan.ts';
 import type { ClickSpec, Cond, FillSpec, Plan, ProbeReq, ProbeRes, ReadRes, ReadSpec } from '../src/lib/stepPlan.ts';
 import { runPlan, type TabDriver, type PlanReport, type Watcher } from '../src/lib/planRun.ts';
-import { egiftPostBody, egiftReport } from '../src/lib/egiftCommand.ts';
+import { BOT_HOLD_MS, egiftPostBody, egiftReport } from '../src/lib/egiftCommand.ts';
 
 const PLAN = BUNDLED_PLANS!.plans.costcoEgift as Plan;
 const LINK = 'https://www.memberedelivery.com/redeem?login=fake-login-token';
@@ -25,6 +25,8 @@ interface Scenario {
   noShot?: boolean;
   denyAccess?: boolean;
   titles?: string[];
+  /** start 'bot': the clock time at which a person has got through the check (the email form shows). */
+  botClearsAt?: number;
 }
 
 class Fake implements TabDriver {
@@ -38,6 +40,8 @@ class Fake implements TabDriver {
   created: number[] = [];
   nextId = 1;
   kept = false;
+  shown: number[] = [];
+  keptOpen: number[] = [];
   sc: Scenario;
   constructor(sc: Scenario) { this.sc = sc; }
 
@@ -66,8 +70,12 @@ class Fake implements TabDriver {
   watch(): Watcher { return { portal: async () => [...this.created], stop: () => {} }; }
   adopt() { this.calls.push('adopt'); }
   async probe(tab: number, req: ProbeReq): Promise<ProbeRes | null> {
-    const p = this.pages.get(tab);
+    let p = this.pages.get(tab);
     if (!p) return null;
+    if (p.botCheck && this.sc.botClearsAt != null && this.clock >= this.sc.botClearsAt) {
+      p = { sel: ['#p2'], clickables: ['View Digital Code'], labels: {} };
+      this.pages.set(tab, p);
+    }
     const hit = (c: Cond) =>
       c.exists !== undefined ? p.sel.some(s => c.exists!.includes(s))
       : c.clickable !== undefined ? p.clickables.some(x => x.toLowerCase().includes(c.clickable!.toLowerCase()))
@@ -114,6 +122,8 @@ class Fake implements TabDriver {
     return this.sc.failPostAt !== this.posts.length;
   }
   async keepInTab() { this.calls.push('keepInTab'); this.kept = true; }
+  async showTab(tab: number) { this.shown.push(tab); }
+  keepOpen(tab: number) { this.keptOpen.push(tab); }
   async closeAll() { this.closed = true; }
   async sleep(ms: number) { this.clock += ms; }
   now() { return this.clock; }
@@ -177,10 +187,32 @@ test('page timeout, and the email form that never answers', async () => {
   assert.equal(r.result.error, 'email-no-response');
 });
 
-test('bot check fails as bot-check', async () => {
-  const { r } = await run({ start: 'bot', total: 1 });
+test('a bot check nobody gets through: the tab is brought forward once, held for, then fails as bot-check and stays open', async () => {
+  const { d, r } = await run({ start: 'bot', total: 1 });
   assert.equal(r.result.error, 'bot-check');
   assert.equal(r.result.trace.at(-1)?.matched, 'botCheck');
+  assert.deepEqual(d.shown, [1]);
+  assert.deepEqual(d.keptOpen, [1]);
+  assert.ok(d.clock >= BOT_HOLD_MS, 'held for the whole hold time');
+  assert.equal(d.posts.length, 0);
+});
+
+test('a bot check a person gets through: the run waits for them, then carries on and saves every card', async () => {
+  // Cleared well past the normal page wait, so only the hold kept the run alive.
+  const { d, r } = await run({ start: 'bot', total: 2, botClearsAt: 4 * 60_000 });
+  assert.equal(r.status, 'done');
+  assert.equal(r.result.saved, 2);
+  assert.deepEqual(d.shown, [1]);
+  assert.deepEqual(d.keptOpen, []);
+  assert.deepEqual(d.fills, [EMAIL]);
+  assert.match(r.result.trace.find(t => t.stepId === 'first')?.matched ?? '', /after botCheck$/);
+  noSecrets(r);
+});
+
+test('without a bot check nothing is brought forward or kept', async () => {
+  const { d } = await run({ start: 'blank', total: 1 });
+  assert.deepEqual(d.shown, []);
+  assert.deepEqual(d.keptOpen, []);
 });
 
 test('out of sequence and total mismatch', async () => {

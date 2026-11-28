@@ -51,6 +51,11 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 1.6.1
+
+- **eGift bot check: the run waits for you.** When the Costco eGift portal shows its bot check, the run brings its tab to the front and waits up to 10 minutes for a person to get through it, then carries on (both the built-in and the plan runner). The run never answers the check itself. If nobody gets through it in time, the run fails as `bot-check` as before, but that tab is left open instead of closed.
+- **First eGift card photo no longer cut off.** The first capture after the debugger attaches could come back with the card cut off at its code and the top of the page repeated under it (always the first card of an order). That first capture is now thrown away and the card taken again. A Retry adds the photo to a card saved without one.
+
 ### 1.6.0
 
 - **`FETCH_RETURN_LABEL` command.** When the tracker queues it (Amazon "Return request confirmed" email), the extension opens the return label page in a background tab, reads the return label, authorization slip and hazmat images by alt text (only from `www.amazon.com` and two Amazon S3 hosts, GIF/PNG/JPEG, 5 MB max each), and posts them to `/api/extension/return-label`. Logs roles and counts only. Adds the two S3 hosts to `host_permissions`.

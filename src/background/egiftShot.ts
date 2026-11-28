@@ -9,6 +9,8 @@ const SHOT_TIMEOUT_MS = 12_000;
 /** The tracker keeps images up to 4 MB (lib/egiftScrape.ts); base64 is 4/3 of that. */
 const MAX_B64 = 5_400_000;
 const READY_TRIES = 5;
+/** Pause after the throwaway first capture, before the card is located and taken for real. */
+const WARM_MS = 500;
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
@@ -29,6 +31,7 @@ export function cardCamera(tabId: number) {
   let attached = false;
   let off = typeof chrome.debugger?.attach !== 'function';
   let bringForward = false;
+  let warmed = false;
   const onDetach = (src: chrome.debugger.Debuggee, reason: string) => {
     if (src.tabId !== tabId) return;
     attached = false;
@@ -77,7 +80,16 @@ export function cardCamera(tabId: number) {
           attached = true;
           chrome.debugger.onDetach.addListener(onDetach);
         }
-        const rect = await locate(selector);
+        let rect = await locate(selector);
+        if (!warmed) {
+          // The first capture after attaching can come back with the part below the viewport filled from
+          // stale tiles: the card cut off at its code and the top of the page repeated under it (seen on the
+          // first card of two orders, never on later ones). That capture is thrown away and the card taken again.
+          warmed = true;
+          if (!bringForward && (await capture(rect)) === 'timeout') bringForward = true;
+          await sleep(WARM_MS);
+          rect = await locate(selector);
+        }
         if (!bringForward) {
           const shot = await capture(rect);
           if (shot !== 'timeout') return shot;

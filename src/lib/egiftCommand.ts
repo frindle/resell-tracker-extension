@@ -8,6 +8,36 @@ export const EGIFT_HOSTS: readonly string[] = ['www.memberedelivery.com'];
 /** Cards read per run, a guard against a page that never ends. */
 export const MAX_CARDS = 50;
 
+/** How long a run holds at a bot check for a person to get through it in the tab it brought forward. */
+export const BOT_HOLD_MS = 10 * 60_000;
+
+/**
+ * Deadline bookkeeping for a page wait that holds at a bot check. The run never solves the check: the
+ * first time one shows, `seen` returns true and the caller brings the tab forward for a person. The wait
+ * then lasts up to `holdMs` from that moment; once the check is gone, the normal wait starts over from
+ * then, so the page has time to load after it (and a page that still never comes fails as usual).
+ */
+export function botHold(waitMs: number, now: number, holdMs = BOT_HOLD_MS) {
+  let deadline = now + waitMs;
+  let since: number | null = null;
+  let passed = false;
+  return {
+    get deadline(): number { return deadline; },
+    get held(): boolean { return since != null; },
+    /** One page read: `bot` is whether it shows a bot check. True only the first time one shows. */
+    seen(bot: boolean, t: number): boolean {
+      if (bot) {
+        const first = since == null;
+        if (first) since = t;
+        deadline = Math.max(deadline, (since as number) + holdMs);
+        return first;
+      }
+      if (since != null && !passed) { passed = true; deadline = t + waitMs; }
+      return false;
+    },
+  };
+}
+
 /** Fixed failure reasons: the only text a failed run reports. */
 export type EgiftFailure =
   | 'no-link' | 'link-rejected' | 'email-rejected' | 'email-no-response' | 'no-open-button' | 'page-timeout' | 'bot-check'

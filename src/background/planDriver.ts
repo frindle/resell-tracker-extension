@@ -1,11 +1,13 @@
 // Step plans: the real TabDriver over chrome.tabs / chrome.scripting. It opens background tabs, runs
 // the bundled page functions (src/lib/planPage.ts), and closes only the tabs this run opened or the
-// portal opened from them (the opener-or-host rule), never a tab the user opened. Nothing read from a
+// portal opened from them (the opener-or-host rule), never a tab the user opened. A tab left at a bot
+// check is brought forward for a person and kept open. Nothing read from a
 // page is logged here.
 import type { TabDriver, Watcher } from '../lib/planRun';
 import { planClick, planFill, planProbe, planRead } from '../lib/planPage';
 import { keepInTab } from '../lib/egiftPage';
 import { cardCamera } from './egiftShot';
+import { bringToFront } from './tabFront';
 
 const KEEPALIVE_MS = 20_000;
 
@@ -41,6 +43,7 @@ type Fetcher = typeof fetch;
 export function chromeDriver(base: string, headers: Record<string, string>, hosts: readonly string[], doFetch: Fetcher = fetch): TabDriver {
   const keep = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, KEEPALIVE_MS);
   const opened = new Set<number>();
+  const kept = new Set<number>();
   const watchers: Watcher[] = [];
   const cameras = new Map<number, ReturnType<typeof cardCamera>>();
   const run = async <T>(tabId: number, func: (...a: never[]) => T, args: unknown[], world?: 'MAIN'): Promise<T | null> => {
@@ -70,6 +73,8 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
       return r.ok;
     },
     async keepInTab(tab) { await run(tab, keepInTab, [], 'MAIN'); },
+    async showTab(tab) { if (opened.has(tab)) await bringToFront(tab); },
+    keepOpen(tab) { if (opened.has(tab)) kept.add(tab); },
     async closeAll() {
       clearInterval(keep);
       for (const cam of cameras.values()) await cam.close().catch(() => {});
@@ -78,7 +83,7 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
         for (const id of await w.portal().catch(() => [] as number[])) opened.add(id);
         w.stop();
       }
-      for (const id of opened) await chrome.tabs.remove(id).catch(() => {});
+      for (const id of opened) if (!kept.has(id)) await chrome.tabs.remove(id).catch(() => {});
       opened.clear();
     },
     sleep: ms => new Promise<void>(r => setTimeout(r, ms)),
