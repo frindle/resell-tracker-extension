@@ -51,6 +51,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 1.6.0
+
+- **`FETCH_RETURN_LABEL` command.** When the tracker queues it (Amazon "Return request confirmed" email), the extension opens the return label page in a background tab, reads the return label, authorization slip and hazmat images by alt text (only from `www.amazon.com` and two Amazon S3 hosts, GIF/PNG/JPEG, 5 MB max each), and posts them to `/api/extension/return-label`. Logs roles and counts only. Adds the two S3 hosts to `host_permissions`.
+
 ### 1.5.2
 
 - **Track Carrier says why it failed.** A failed run now reports a short reason per page (carrier, timed out with the tab title and whether it looks like a bot or consent page, tab closed or failed to load, tracker answered with status N, or the error type) in `lastNote` and the command error, e.g. `no page could be read (3/3): fedex timed out, title 'Access Denied'`. Never page text or tracking numbers.

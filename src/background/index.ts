@@ -8,6 +8,8 @@ import { runEgiftPlan } from './egiftPlan';
 import { parseEgiftPayload } from '../lib/egiftCommand';
 import { trackCommandPlan } from '../lib/trackCommand';
 import { visitCommandPlan } from '../lib/visitCommand';
+import { parseReturnLabelPayload } from '../lib/returnLabel';
+import { runReturnLabel, returnLabelRunActive } from './returnLabelRun';
 import { extensionBrowser } from '../lib/browserTarget';
 import { orderCommandPlan, costcoReport, type CommandReport } from '../lib/costcoCommand';
 import { runCostcoSync, readCostcoOrders, noteCostcoMessage, claimCostcoRun, releaseCostcoRun, closeOrphanCostcoTab } from './costcoRun';
@@ -919,6 +921,21 @@ async function pollAndExecuteCommands() {
         await patchCommand(base, cmd.id, out.ok ? 'done' : 'failed', headers, out.ok ? out : { ...out, error: `no page could be read (${out.failed}/${out.done + out.failed}): ${out.lastNote}`.slice(0, 200) });
       } catch (e) {
         await patchCommand(base, cmd.id, 'failed', headers, { error: String(e) });
+      }
+      continue;
+    }
+    if (cmd.type === 'FETCH_RETURN_LABEL') {
+      // Amazon return label images for one order, read from the label page in a background tab and posted to the tracker.
+      // Left pending while another return label run is going. The result is counts only.
+      if (returnLabelRunActive()) continue;
+      await patchCommand(base, cmd.id, 'running', headers);
+      const plan = parseReturnLabelPayload(cmd.payload);
+      if ('error' in plan) { await patchCommand(base, cmd.id, 'failed', headers, { error: plan.error }); continue; }
+      try {
+        const report = await runReturnLabel(base, headers, plan);
+        await patchCommand(base, cmd.id, report.status, headers, report.status === 'done' ? report.result : { error: report.error });
+      } catch {
+        await patchCommand(base, cmd.id, 'failed', headers, { error: 'error' });
       }
       continue;
     }
