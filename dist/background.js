@@ -748,10 +748,10 @@
     return s.status === "capped" ? `${base} (page cap reached)` : s.status === "error" ? `${base} (${s.message})` : base;
   }
   function createSyncRunner(deps2) {
-    let running3 = false;
+    let running4 = false;
     async function run(opts = {}) {
-      if (running3) return { started: false, reason: "a sync is already running" };
-      running3 = true;
+      if (running4) return { started: false, reason: "a sync is already running" };
+      running4 = true;
       const maxPages = opts.maxPages ?? DEFAULT_MAX_PAGES;
       const paceMs = opts.paceMs ?? DEFAULT_PACE_MS;
       const sum = { status: "done", pages: 0, created: 0, updated: 0, unchanged: 0, discrepancies: 0, message: "" };
@@ -877,11 +877,11 @@
           } catch {
           }
         }
-        running3 = false;
+        running4 = false;
       }
       return sum;
     }
-    return { run, isRunning: () => running3 };
+    return { run, isRunning: () => running4 };
   }
 
   // src/lib/capturePoke.ts
@@ -3266,6 +3266,204 @@
     return { action: "run", orders };
   }
 
+  // src/lib/returnLabel.ts
+  var MAX_PARTS = 6;
+  var MAX_PART_BYTES = 5 * 1024 * 1024;
+  var RMA = /^[A-Za-z0-9]{6,40}$/;
+  var LABEL_PATH = /^\/spr\/returns\/label\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+  var UPS = /\b1Z[0-9A-Z]{16}\b/;
+  var ALT_ROLE = {
+    "return mailing label": "label",
+    "return authorization slip": "slip",
+    "hazmat label": "hazmat"
+  };
+  var ROLE_HOST = {
+    label: "www.amazon.com",
+    slip: "trans-rmabarcode-images-na.s3.amazonaws.com",
+    hazmat: "transportation-hazmat-images.s3.amazonaws.com"
+  };
+  var IMAGE_HOSTS = Object.values(ROLE_HOST);
+  function roleForAlt(alt) {
+    return ALT_ROLE[alt.replace(/\s+/g, " ").trim().toLowerCase()] ?? null;
+  }
+  function validateLabelUrl(labelUrl, rmaId) {
+    if (typeof rmaId !== "string" || !RMA.test(rmaId)) return { ok: false, error: "bad rmaId" };
+    if (typeof labelUrl !== "string") return { ok: false, error: "bad labelUrl" };
+    let u;
+    try {
+      u = new URL(labelUrl);
+    } catch {
+      return { ok: false, error: "bad labelUrl" };
+    }
+    if (u.protocol !== "https:" || u.hostname !== "www.amazon.com" || u.port || u.username || u.password) return { ok: false, error: "labelUrl host not allowed" };
+    if (!LABEL_PATH.test(u.pathname)) return { ok: false, error: "labelUrl path not allowed" };
+    const ids = u.searchParams.getAll("rmaId");
+    if (ids.length !== 1 || !RMA.test(ids[0]) || ids[0] !== rmaId) return { ok: false, error: "labelUrl rmaId mismatch" };
+    return { ok: true };
+  }
+  function parseReturnLabelPayload(raw) {
+    let p;
+    try {
+      p = raw ? JSON.parse(raw) : null;
+    } catch {
+      p = null;
+    }
+    if (!p || typeof p !== "object") return { error: "bad payload" };
+    if (p.store !== "amazon") return { error: "store not supported" };
+    if (typeof p.orderId !== "number" || !Number.isInteger(p.orderId) || p.orderId <= 0) return { error: "bad orderId" };
+    const v = validateLabelUrl(p.labelUrl, p.rmaId);
+    if (!v.ok) return { error: v.error };
+    return { orderId: p.orderId, rmaId: p.rmaId, labelUrl: p.labelUrl };
+  }
+  function imageAllowed(role, src) {
+    let u;
+    try {
+      u = new URL(src);
+    } catch {
+      return false;
+    }
+    if (u.protocol !== "https:" || u.hostname !== ROLE_HOST[role] || u.port || u.username || u.password) return false;
+    if (role === "label") return /^\/documents\/download\/[A-Za-z0-9._-]+\/ShipperLabel$/.test(u.pathname);
+    return u.pathname.length > 1;
+  }
+  function pickImages(imgs) {
+    const out = {};
+    for (const i of imgs) {
+      const role = roleForAlt(String(i?.alt ?? ""));
+      if (!role || out[role]) continue;
+      const src = String(i?.src ?? "");
+      if (imageAllowed(role, src)) out[role] = src;
+    }
+    return out;
+  }
+  function hasImageMagic(b) {
+    if (b.length >= 6 && b[0] === 71 && b[1] === 73 && b[2] === 70 && b[3] === 56 && (b[4] === 55 || b[4] === 57) && b[5] === 97) return true;
+    if (b.length >= 8 && b[0] === 137 && b[1] === 80 && b[2] === 78 && b[3] === 71 && b[4] === 13 && b[5] === 10 && b[6] === 26 && b[7] === 10) return true;
+    return b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255;
+  }
+  function checkPart(b) {
+    if (b.length === 0 || b.length > MAX_PART_BYTES) return { ok: false, error: "bad size" };
+    if (!hasImageMagic(b)) return { ok: false, error: "not an image" };
+    return { ok: true };
+  }
+  function toBase64(b) {
+    let s = "";
+    for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
+    return btoa(s);
+  }
+  function findReturnTracking(text) {
+    return UPS.exec(text)?.[0];
+  }
+  function buildReturnLabelBody(plan, parts, returnTracking) {
+    return {
+      orderId: plan.orderId,
+      store: "amazon",
+      rmaId: plan.rmaId,
+      ...returnTracking ? { returnTracking } : {},
+      parts: parts.slice(0, MAX_PARTS).map((p) => ({ role: p.role, data: p.data }))
+    };
+  }
+  function parseReturnLabelAnswer(status, body) {
+    const b = body ?? {};
+    if (status >= 200 && status < 300 && b.ok === true) {
+      return { status: "done", result: { saved: b.saved === true, ...b.attachmentId != null ? { attachmentId: b.attachmentId } : {}, ...typeof b.reason === "string" ? { reason: b.reason.slice(0, 100) } : {} } };
+    }
+    const why = typeof b.error === "string" ? `: ${b.error.slice(0, 80)}` : "";
+    return { status: "failed", error: `tracker answered ${status}${why}` };
+  }
+
+  // src/background/returnLabelRun.ts
+  var POLL_MS2 = 1500;
+  var WAIT_MS2 = 3e4;
+  var KEEPALIVE_MS5 = 2e4;
+  var sleep4 = (ms) => new Promise((r) => setTimeout(r, ms));
+  var running3 = false;
+  function returnLabelRunActive() {
+    return running3;
+  }
+  function readPage2() {
+    const imgs = Array.from(document.images).map((i) => ({ alt: i.alt || "", src: i.currentSrc || i.src || "" }));
+    return { imgs, text: (document.body?.innerText ?? "").slice(0, 1e5) };
+  }
+  async function fetchBytes(role, src) {
+    const res = await fetch(src, { credentials: role === "label" ? "include" : "omit", redirect: "follow" });
+    if (!res.ok) throw new Error(`${role} http ${res.status}`);
+    if (res.url && !imageAllowed(role, res.url)) throw new Error(`${role} redirected off-host`);
+    const len = Number(res.headers.get("content-length") ?? 0);
+    if (len > MAX_PART_BYTES) throw new Error(`${role} too large`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const ok = checkPart(bytes);
+    if (!ok.ok) throw new Error(`${role} ${ok.error}`);
+    return bytes;
+  }
+  async function runReturnLabel(base, headers, plan) {
+    if (running3) return { status: "failed", error: "another return label run is active" };
+    running3 = true;
+    const keep = setInterval(() => {
+      chrome.runtime.getPlatformInfo().catch(() => {
+      });
+    }, KEEPALIVE_MS5);
+    let tabId;
+    try {
+      const tab = await chrome.tabs.create({ url: plan.labelUrl, active: false });
+      tabId = tab.id;
+      if (tabId == null) return { status: "failed", error: "tab failed to open" };
+      let found = {};
+      let text = "";
+      const deadline = Date.now() + WAIT_MS2;
+      while (Date.now() < deadline) {
+        await sleep4(POLL_MS2);
+        try {
+          const r2 = (await chrome.scripting.executeScript({ target: { tabId }, func: readPage2 }))[0]?.result;
+          if (!r2) continue;
+          found = pickImages(r2.imgs);
+          text = r2.text;
+          if (found.label) break;
+        } catch {
+        }
+      }
+      if (!found.label) {
+        let signedOut = false;
+        try {
+          signedOut = /\/ap\/signin|\/ax\/claim/.test((await chrome.tabs.get(tabId)).url ?? "");
+        } catch {
+        }
+        return { status: "failed", error: signedOut ? "signed out of Amazon" : "label image not found" };
+      }
+      const parts = [];
+      for (const role of ["label", "slip", "hazmat"]) {
+        const src = found[role];
+        if (!src) {
+          if (role === "label") return { status: "failed", error: "label image not found" };
+          continue;
+        }
+        try {
+          parts.push({ role, data: toBase64(await fetchBytes(role, src)) });
+        } catch (e) {
+          if (role === "label") return { status: "failed", error: String(e instanceof Error ? e.message : "label fetch failed").slice(0, 60) };
+          console.log("[return-label] skipped", role);
+        }
+      }
+      console.log("[return-label] parts", parts.map((p) => p.role).join(","));
+      const body = buildReturnLabelBody(plan, parts, findReturnTracking(text));
+      const r = await fetch(`${base}/api/extension/return-label`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+      let answer = null;
+      try {
+        answer = await r.json();
+      } catch {
+      }
+      const report = parseReturnLabelAnswer(r.status, answer);
+      return report.status === "done" ? { status: "done", result: { ...report.result, parts: parts.length } } : report;
+    } catch (e) {
+      return { status: "failed", error: `error ${e instanceof Error && e.name ? e.name : typeof e}`.slice(0, 60) };
+    } finally {
+      clearInterval(keep);
+      running3 = false;
+      if (tabId != null) await chrome.tabs.remove(tabId).catch(() => {
+      });
+    }
+  }
+
   // src/lib/browserTarget.ts
   function extensionBrowser(extensionBaseUrl) {
     return extensionBaseUrl.startsWith("moz-extension://") ? "firefox" : "chrome";
@@ -3379,7 +3577,7 @@
   var ordersTimeoutMs = () => S().timeoutsMs.ordersTimeoutMs;
   var detailDelayMs = () => S().timeoutsMs.detailDelayMs;
   var pollMs = () => S().timeoutsMs.pollMs;
-  var sleep4 = (ms) => new Promise((r) => setTimeout(r, ms));
+  var sleep5 = (ms) => new Promise((r) => setTimeout(r, ms));
   var MAIN = "MAIN";
   var active2 = false;
   var sweeping = true;
@@ -3395,7 +3593,7 @@
     currentCommandId = null;
   }
   var RUN_TAB_KEY2 = "costcoRunTab";
-  var KEEPALIVE_MS5 = 2e4;
+  var KEEPALIVE_MS6 = 2e4;
   var store2 = () => chrome.storage.local;
   async function rememberRunTab2(tabId) {
     const rec = { commandId: currentCommandId, tabId, startedAt: Date.now() };
@@ -3414,7 +3612,7 @@
     const t = setInterval(() => {
       chrome.runtime.getPlatformInfo().catch(() => {
       });
-    }, KEEPALIVE_MS5);
+    }, KEEPALIVE_MS6);
     try {
       return await work();
     } finally {
@@ -3479,7 +3677,7 @@
     while (Date.now() < end) {
       const verdict = judgeTab(await look(tabId));
       if (verdict !== "wait") return verdict;
-      await sleep4(pollMs());
+      await sleep5(pollMs());
     }
     const last = await look(tabId);
     return judgeTab(last) === "ready" ? "ready" : judgeDeadline(last);
@@ -3552,7 +3750,7 @@
           deferred = orderNumbers.length - i;
           break;
         }
-        if (i > 0) await sleep4(detailDelayMs());
+        if (i > 0) await sleep5(detailDelayMs());
         const n = orderNumbers[i];
         await inPage(tabId, ((h) => {
           location.hash = h;
@@ -3581,7 +3779,7 @@
       const o = await inPage(tabId, ((k) => (window.__costcoOrderDetails ?? {})[k] ?? null), [orderNumber]);
       if (o) return o;
       if (judgeTab(await look(tabId)) === "signed-out") return "signed-out";
-      await sleep4(pollMs());
+      await sleep5(pollMs());
     }
     return null;
   }
@@ -4491,6 +4689,22 @@
           await patchCommand(base, cmd.id, out.ok ? "done" : "failed", headers, out.ok ? out : { ...out, error: `no page could be read (${out.failed}/${out.done + out.failed}): ${out.lastNote}`.slice(0, 200) });
         } catch (e) {
           await patchCommand(base, cmd.id, "failed", headers, { error: String(e) });
+        }
+        continue;
+      }
+      if (cmd.type === "FETCH_RETURN_LABEL") {
+        if (returnLabelRunActive()) continue;
+        await patchCommand(base, cmd.id, "running", headers);
+        const plan = parseReturnLabelPayload(cmd.payload);
+        if ("error" in plan) {
+          await patchCommand(base, cmd.id, "failed", headers, { error: plan.error });
+          continue;
+        }
+        try {
+          const report = await runReturnLabel(base, headers, plan);
+          await patchCommand(base, cmd.id, report.status, headers, report.status === "done" ? report.result : { error: report.error });
+        } catch {
+          await patchCommand(base, cmd.id, "failed", headers, { error: "error" });
         }
         continue;
       }
