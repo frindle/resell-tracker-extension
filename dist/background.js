@@ -1569,20 +1569,25 @@
     else form?.requestSubmit();
     return true;
   }
-  function clickOpen(c) {
+  function clickOpen(c, click = false) {
     const want = c.openLabel.toLowerCase();
     let els = [];
     try {
       els = Array.from(document.querySelectorAll(c.clickables));
     } catch {
-      return false;
+      return { ok: false };
     }
     const el = els.find((e) => ((e.value || e.textContent) ?? "").trim().toLowerCase().includes(want));
-    if (!el) return false;
-    el.click();
-    return true;
+    if (!el) return { ok: false };
+    if (click) {
+      el.click();
+      return { ok: true };
+    }
+    el.scrollIntoView({ block: "center", inline: "center" });
+    const r = el.getBoundingClientRect();
+    return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
   }
-  function clickNext(c) {
+  function clickNext(c, click = false) {
     let el = null;
     try {
       el = c.nextButton ? document.querySelector(c.nextButton) : null;
@@ -1594,19 +1599,24 @@
       try {
         re = new RegExp(c.nextText, "i");
       } catch {
-        return false;
+        return { ok: false };
       }
       let els = [];
       try {
         els = Array.from(document.querySelectorAll(c.clickables));
       } catch {
-        return false;
+        return { ok: false };
       }
       el = els.find((e) => re.test(((e.value || e.textContent) ?? "").trim())) ?? null;
     }
-    if (!el || el.disabled) return false;
-    el.click();
-    return true;
+    if (!el || el.disabled) return { ok: false };
+    if (click) {
+      el.click();
+      return { ok: true };
+    }
+    el.scrollIntoView({ block: "center", inline: "center" });
+    const r = el.getBoundingClientRect();
+    return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
   }
   function keepInTab() {
     const w = window;
@@ -1725,6 +1735,81 @@
     };
   }
 
+  // src/background/realClick.ts
+  var DETACH_IDLE_MS = 15e3;
+  var tabs = /* @__PURE__ */ new Map();
+  var sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
+  function available() {
+    return typeof chrome !== "undefined" && typeof chrome.debugger?.attach === "function";
+  }
+  function scheduleDetach(tabId) {
+    const st = tabs.get(tabId);
+    if (!st || !st.owned) return;
+    if (st.idle) clearTimeout(st.idle);
+    st.idle = setTimeout(() => {
+      void detachRealClick(tabId);
+    }, DETACH_IDLE_MS);
+  }
+  async function ensureAttached(tabId) {
+    if (!available()) return false;
+    let st = tabs.get(tabId);
+    if (!st) {
+      st = { attached: false, owned: false };
+      tabs.set(tabId, st);
+    }
+    if (!st.attached) {
+      try {
+        await chrome.debugger.attach({ tabId }, "1.3");
+        st.attached = true;
+        st.owned = true;
+      } catch (e) {
+        if (/already attached/i.test(String(e?.message ?? e))) {
+          st.attached = true;
+          st.owned = false;
+        } else {
+          tabs.delete(tabId);
+          return false;
+        }
+      }
+    }
+    scheduleDetach(tabId);
+    return st.attached;
+  }
+  async function detachRealClick(tabId) {
+    const st = tabs.get(tabId);
+    if (!st) return;
+    if (st.idle) clearTimeout(st.idle);
+    tabs.delete(tabId);
+    if (st.attached && st.owned) await chrome.debugger.detach({ tabId }).catch(() => {
+    });
+  }
+  async function realClickAt(tabId, x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) return false;
+    if (!await ensureAttached(tabId)) return false;
+    const target = { tabId };
+    const send = (params) => chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", params);
+    try {
+      await send({ type: "mouseMoved", x, y, buttons: 0 });
+      await send({ type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+      await sleep3(20);
+      await send({ type: "mouseReleased", x, y, button: "left", buttons: 1, clickCount: 1 });
+      scheduleDetach(tabId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof chrome !== "undefined" && chrome.tabs?.onRemoved) {
+    chrome.tabs.onRemoved.addListener((tabId) => {
+      tabs.delete(tabId);
+    });
+  }
+  if (typeof chrome !== "undefined" && chrome.debugger?.onDetach) {
+    chrome.debugger.onDetach.addListener((src) => {
+      if (src.tabId != null) tabs.delete(src.tabId);
+    });
+  }
+
   // src/background/tabFront.ts
   async function bringToFront(tabId) {
     const t = await chrome.tabs.update(tabId, { active: true });
@@ -1746,16 +1831,23 @@
   function releaseEgiftRun() {
     running2 = false;
   }
-  var sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
+  var sleep4 = (ms) => new Promise((r) => setTimeout(r, ms));
   async function read(tabId, c) {
     const res = await chrome.scripting.executeScript({ target: { tabId }, func: pageText, args: [c] });
     return res[0]?.result ?? null;
+  }
+  async function clickPage(tabId, func, c) {
+    const loc = (await chrome.scripting.executeScript({ target: { tabId }, func, args: [c, false] }))[0]?.result;
+    if (!loc?.ok) return false;
+    if (loc.x != null && loc.y != null && await realClickAt(tabId, loc.x, loc.y)) return true;
+    const syn = (await chrome.scripting.executeScript({ target: { tabId }, func, args: [c, true] }))[0]?.result;
+    return !!syn?.ok;
   }
   async function waitFor(tabId, cfg, ok, keep, waitMs2 = cfg.waitMs) {
     const hold = botHold(waitMs2, Date.now(), BOT_HOLD_MS);
     let last = null;
     while (Date.now() < hold.deadline) {
-      await sleep3(cfg.pollMs);
+      await sleep4(cfg.pollMs);
       try {
         const s = await read(tabId, cfg.page);
         if (!s) continue;
@@ -1808,7 +1900,7 @@
     }, KEEPALIVE_MS3);
     const cfg = settings();
     let tabId;
-    let tabs = null;
+    let tabs2 = null;
     let cards = 0;
     let saved = 0;
     let failure = null;
@@ -1834,7 +1926,7 @@
       if (first.hit.hasEmail && !first.hit.hasOpen && !card(first.hit)) {
         step2 = "email";
         await chrome.scripting.executeScript({ target: { tabId }, func: enterEmail, args: [info.email, cfg.submit] });
-        await sleep3(cfg.stepDelayMs);
+        await sleep4(cfg.stepDelayMs);
       }
       step2 = "page";
       const list = await waitFor(tabId, cfg, (s) => s.hasOpen || s.alert || !!card(s), keepTabs);
@@ -1844,17 +1936,16 @@
       let cardTab = tabId;
       if (!card(list.hit)) {
         step2 = "open";
-        tabs = watchNewTabs(tabId);
+        tabs2 = watchNewTabs(tabId);
         for (const attempt of ["new-tab", "kept-in-tab"]) {
-          await sleep3(cfg.stepDelayMs);
+          await sleep4(cfg.stepDelayMs);
           if (attempt === "kept-in-tab") await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: keepInTab });
-          const clicked = await chrome.scripting.executeScript({ target: { tabId }, func: clickOpen, args: [cfg.page] });
-          if (!clicked[0]?.result) return egiftReport(0, 0, "no-open-button");
+          if (!await clickPage(tabId, clickOpen, cfg.page)) return egiftReport(0, 0, "no-open-button");
           step2 = "card-tab";
           const deadline = Date.now() + cfg.newTabWaitMs;
           while (Date.now() < deadline) {
-            await sleep3(cfg.pollMs);
-            const child = (await tabs.portal())[0];
+            await sleep4(cfg.pollMs);
+            const child = (await tabs2.portal())[0];
             if (child != null) {
               cardTab = child;
               opened = "new-tab";
@@ -1873,7 +1964,7 @@
           step2 = "open";
         }
         if (!opened) {
-          const late = (await tabs.portal())[0];
+          const late = (await tabs2.portal())[0];
           if (late != null) {
             cardTab = late;
             opened = "new-tab";
@@ -1934,9 +2025,8 @@
           break;
         }
         step2 = "next";
-        await sleep3(cfg.stepDelayMs);
-        const next = await chrome.scripting.executeScript({ target: { tabId: cardTab }, func: clickNext, args: [cfg.page] });
-        if (!next[0]?.result) {
+        await sleep4(cfg.stepDelayMs);
+        if (!await clickPage(cardTab, clickNext, cfg.page)) {
           failure = "ended-early";
           break;
         }
@@ -1950,9 +2040,9 @@
       clearInterval(keep);
       if (camera) await camera.close().catch(() => {
       });
-      if (tabs) {
-        tabs.stop();
-        for (const id of await tabs.portal().catch(() => [])) if (!keepTabs.has(id)) await chrome.tabs.remove(id).catch(() => {
+      if (tabs2) {
+        tabs2.stop();
+        for (const id of await tabs2.portal().catch(() => [])) if (!keepTabs.has(id)) await chrome.tabs.remove(id).catch(() => {
         });
       }
       if (tabId != null && !keepTabs.has(tabId)) await chrome.tabs.remove(tabId).catch(() => {
@@ -2928,7 +3018,7 @@
     }
     return { hits, labels, alert, botCheck };
   }
-  function planClick(spec, deny) {
+  function planClick(spec, deny, click = false) {
     const rx2 = (src, flags) => {
       try {
         return src ? new RegExp(src, flags) : null;
@@ -2954,10 +3044,15 @@
       const re = rx2(spec.orText, "i");
       if (re) el = qa(spec.page.clickables).find((e) => re.test(label(e))) ?? null;
     }
-    if (!el || el.disabled) return "none";
-    if (!denyRe || denyRe.test(label(el)) || denyRe.test(el.getAttribute("aria-label") ?? "")) return "denied";
-    el.click();
-    return "ok";
+    if (!el || el.disabled) return { status: "none" };
+    if (!denyRe || denyRe.test(label(el)) || denyRe.test(el.getAttribute("aria-label") ?? "")) return { status: "denied" };
+    if (click) {
+      el.click();
+      return { status: "ok" };
+    }
+    el.scrollIntoView({ block: "center", inline: "center" });
+    const r = el.getBoundingClientRect();
+    return { status: "ok", x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
   }
   function planFill(spec, value, deny) {
     const pick = (root, sel) => {
@@ -3109,7 +3204,10 @@
       },
       probe: (tab, req) => run(tab, planProbe, [req]),
       async click(tab, spec, deny) {
-        return await run(tab, planClick, [spec, deny]) ?? "none";
+        const loc = await run(tab, planClick, [spec, deny, false]);
+        if (!loc || loc.status !== "ok") return loc?.status ?? "none";
+        if (loc.x != null && loc.y != null && await realClickAt(tab, loc.x, loc.y)) return "ok";
+        return (await run(tab, planClick, [spec, deny, true]))?.status ?? "none";
       },
       async fill(tab, spec, value, deny) {
         return !!await run(tab, planFill, [spec, value, deny]);
@@ -3435,7 +3533,7 @@
   var POLL_MS2 = 1500;
   var WAIT_MS2 = 3e4;
   var KEEPALIVE_MS5 = 2e4;
-  var sleep4 = (ms) => new Promise((r) => setTimeout(r, ms));
+  var sleep5 = (ms) => new Promise((r) => setTimeout(r, ms));
   var running3 = false;
   function returnLabelRunActive() {
     return running3;
@@ -3471,7 +3569,7 @@
       let text = "";
       const deadline = Date.now() + WAIT_MS2;
       while (Date.now() < deadline) {
-        await sleep4(POLL_MS2);
+        await sleep5(POLL_MS2);
         try {
           const r2 = (await chrome.scripting.executeScript({ target: { tabId }, func: readPage2 }))[0]?.result;
           if (!r2) continue;
@@ -3636,7 +3734,7 @@
   var ordersTimeoutMs = () => S().timeoutsMs.ordersTimeoutMs;
   var detailDelayMs = () => S().timeoutsMs.detailDelayMs;
   var pollMs = () => S().timeoutsMs.pollMs;
-  var sleep5 = (ms) => new Promise((r) => setTimeout(r, ms));
+  var sleep6 = (ms) => new Promise((r) => setTimeout(r, ms));
   var MAIN = "MAIN";
   var active2 = false;
   var sweeping = true;
@@ -3736,7 +3834,7 @@
     while (Date.now() < end) {
       const verdict = judgeTab(await look(tabId));
       if (verdict !== "wait") return verdict;
-      await sleep5(pollMs());
+      await sleep6(pollMs());
     }
     const last = await look(tabId);
     return judgeTab(last) === "ready" ? "ready" : judgeDeadline(last);
@@ -3809,7 +3907,7 @@
           deferred = orderNumbers.length - i;
           break;
         }
-        if (i > 0) await sleep5(detailDelayMs());
+        if (i > 0) await sleep6(detailDelayMs());
         const n = orderNumbers[i];
         await inPage(tabId, ((h) => {
           location.hash = h;
@@ -3838,7 +3936,7 @@
       const o = await inPage(tabId, ((k) => (window.__costcoOrderDetails ?? {})[k] ?? null), [orderNumber]);
       if (o) return o;
       if (judgeTab(await look(tabId)) === "signed-out") return "signed-out";
-      await sleep5(pollMs());
+      await sleep6(pollMs());
     }
     return null;
   }
@@ -4145,6 +4243,15 @@
     if (message.type === "PING") {
       sendResponse({ ok: true });
       return;
+    }
+    if (message.type === "REAL_CLICK") {
+      const tabId = sender.tab?.id;
+      if (tabId == null) {
+        sendResponse({ ok: false });
+        return true;
+      }
+      realClickAt(tabId, Number(message.x), Number(message.y)).then((ok) => sendResponse({ ok })).catch(() => sendResponse({ ok: false }));
+      return true;
     }
     if (message.type === "SCRAPE_LOG") {
       const fn = message.level === "warn" ? console.warn : console.log;

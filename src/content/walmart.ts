@@ -2,6 +2,7 @@ import { getSettings, setLastSync } from '../lib/storage';
 import { pushOrders } from '../lib/api';
 import type { ScrapedOrder, SyncMessage } from '../lib/types';
 import { getScrape, initScrapeConfig } from '../lib/scrapeConfig';
+import { realClick } from '../lib/realClickContent';
 
 console.log('[WM] content script loaded', location.href);
 
@@ -462,10 +463,11 @@ function waitForOrdersToLoad(previousFingerprint = '', timeoutMs = getScrape('wa
   });
 }
 
-function clickNextPage(): boolean {
+async function clickNextPage(): Promise<boolean> {
   const btn = document.querySelector(getScrape('walmart').selectors.nextClick) as HTMLElement | null;
-  if (btn) { btn.click(); return true; }
-  return false;
+  if (!btn) return false;
+  if (!(await realClick(btn))) btn.click(); // fallback: synthetic click when the trusted click is unavailable
+  return true;
 }
 
 async function startSync() {
@@ -520,7 +522,7 @@ async function startSync() {
       if (hasOlder) break;
 
       const fingerprint = getFirstBlockFingerprint();
-      if (!clickNextPage()) { console.log('[WM] no next page button, done'); break; }
+      if (!(await clickNextPage())) { console.log('[WM] no next page button, done'); break; }
       await waitForOrdersToLoad(fingerprint);
       page++;
     }

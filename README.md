@@ -51,6 +51,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 1.6.2
+
+- **Real clicks.** The clicks the extension makes to drive a page — Walmart's "next page" while scraping orders, and "Access eGift" / "Next" / the step-plan clicks in the eGift and plan runners — are now genuine browser input events sent through the debugger (trusted, carrying a user gesture) instead of scripted `.click()` calls. A trusted click is not blocked when it has to open a new tab (the reason the eGift run needed a keep-in-tab fallback) and is not rejected by a page that ignores scripted clicks. Each click still falls back to the old scripted click when the trusted one is unavailable (Firefox, which has no debugger, or any failure), so behavior never regresses below before. No new permissions: the `debugger` permission was already present for the eGift card photos.
+
 ### 1.6.1
 
 - **eGift bot check: the run waits for you.** When the Costco eGift portal shows its bot check, the run brings its tab to the front and waits up to 10 minutes for a person to get through it, then carries on (both the built-in and the plan runner). The run never answers the check itself. If nobody gets through it in time, the run fails as `bot-check` as before, but that tab is left open instead of closed.

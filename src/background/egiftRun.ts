@@ -13,8 +13,9 @@ import {
   BOT_HOLD_MS, EGIFT_HOSTS, MAX_CARDS, botHold, egiftErrorCode, egiftPostBody, egiftReport, isAllowedEgiftLink, parseEgiftInfo, readCard, titleFor,
   type EgiftCard, type EgiftCounts, type EgiftFailure, type EgiftOpened, type EgiftReport, type EgiftStep,
 } from '../lib/egiftCommand';
-import { clickNext, clickOpen, enterEmail, keepInTab, pageText, settings, type PageCfg, type Settings } from '../lib/egiftPage';
+import { clickNext, clickOpen, enterEmail, keepInTab, pageText, settings, type Located, type PageCfg, type Settings } from '../lib/egiftPage';
 import { cardCamera } from './egiftShot';
+import { realClickAt } from './realClick';
 import { bringToFront } from './tabFront';
 
 const KEEPALIVE_MS = 20_000;
@@ -33,6 +34,17 @@ type PageState = NonNullable<Awaited<ReturnType<typeof read>>>;
 async function read(tabId: number, c: PageCfg) {
   const res = await chrome.scripting.executeScript({ target: { tabId }, func: pageText, args: [c] });
   return res[0]?.result ?? null;
+}
+
+// Locate the clickable (which returns its viewport centre, without clicking), click it for real
+// through the debugger, and fall back to the page's own synthetic click when the trusted click is
+// unavailable. Returns whether an element was found — same meaning as the old boolean result.
+async function clickPage(tabId: number, func: (c: PageCfg, click?: boolean) => Located, c: PageCfg): Promise<boolean> {
+  const loc = (await chrome.scripting.executeScript({ target: { tabId }, func, args: [c, false] }))[0]?.result;
+  if (!loc?.ok) return false;
+  if (loc.x != null && loc.y != null && await realClickAt(tabId, loc.x, loc.y)) return true;
+  const syn = (await chrome.scripting.executeScript({ target: { tabId }, func, args: [c, true] }))[0]?.result;
+  return !!syn?.ok;
 }
 
 /**
@@ -147,8 +159,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
       for (const attempt of ['new-tab', 'kept-in-tab'] as const) {
         await sleep(cfg.stepDelayMs);
         if (attempt === 'kept-in-tab') await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: keepInTab });
-        const clicked = await chrome.scripting.executeScript({ target: { tabId }, func: clickOpen, args: [cfg.page] });
-        if (!clicked[0]?.result) return egiftReport(0, 0, 'no-open-button');
+        if (!(await clickPage(tabId, clickOpen, cfg.page))) return egiftReport(0, 0, 'no-open-button');
         step = 'card-tab';
         const deadline = Date.now() + cfg.newTabWaitMs;
         while (Date.now() < deadline) {
@@ -200,8 +211,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
       if (c.index >= total) { if (c.index !== total) failure = 'ended-early'; break; }
       step = 'next';
       await sleep(cfg.stepDelayMs);
-      const next = await chrome.scripting.executeScript({ target: { tabId: cardTab }, func: clickNext, args: [cfg.page] });
-      if (!next[0]?.result) { failure = 'ended-early'; break; }
+      if (!(await clickPage(cardTab, clickNext, cfg.page))) { failure = 'ended-early'; break; }
       expected++;
     }
     if (!failure && cards >= MAX_CARDS && saved < total) failure = 'ended-early';

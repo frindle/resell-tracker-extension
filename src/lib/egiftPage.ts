@@ -129,29 +129,41 @@ export function enterEmail(email: string, c: SubmitCfg): boolean {
   return true;
 }
 
-export function clickOpen(c: PageCfg): boolean {
+/** A located clickable: `ok` is whether one was found. When found by a locating call (click=false),
+ * `x`/`y` are its viewport-centre, for the background to click through the debugger (a trusted click,
+ * which a synthetic el.click() is not — it matters here because Access eGift opens a new tab). With
+ * click=true the function clicks synthetically itself: the fallback the background re-runs when the
+ * trusted click is unavailable. These functions are serialised and injected, so the locate step is
+ * repeated inline in each rather than shared (a referenced helper would be undefined in the page). */
+export type Located = { ok: boolean; x?: number; y?: number };
+
+export function clickOpen(c: PageCfg, click = false): Located {
   const want = c.openLabel.toLowerCase();
   let els: HTMLElement[] = [];
-  try { els = Array.from(document.querySelectorAll(c.clickables)) as HTMLElement[]; } catch { return false; }
+  try { els = Array.from(document.querySelectorAll(c.clickables)) as HTMLElement[]; } catch { return { ok: false }; }
   const el = els.find(e => (((e as HTMLInputElement).value || e.textContent) ?? '').trim().toLowerCase().includes(want));
-  if (!el) return false;
-  el.click();
-  return true;
+  if (!el) return { ok: false };
+  if (click) { el.click(); return { ok: true }; }
+  el.scrollIntoView({ block: 'center', inline: 'center' });
+  const r = el.getBoundingClientRect();
+  return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
 }
 
-export function clickNext(c: PageCfg): boolean {
+export function clickNext(c: PageCfg, click = false): Located {
   let el: HTMLElement | null = null;
   try { el = c.nextButton ? document.querySelector(c.nextButton) as HTMLElement | null : null; } catch { el = null; }
   if (!el) {
     let re: RegExp | null = null;
-    try { re = new RegExp(c.nextText, 'i'); } catch { return false; }
+    try { re = new RegExp(c.nextText, 'i'); } catch { return { ok: false }; }
     let els: HTMLElement[] = [];
-    try { els = Array.from(document.querySelectorAll(c.clickables)) as HTMLElement[]; } catch { return false; }
+    try { els = Array.from(document.querySelectorAll(c.clickables)) as HTMLElement[]; } catch { return { ok: false }; }
     el = els.find(e => re!.test((((e as HTMLInputElement).value || e.textContent) ?? '').trim())) ?? null;
   }
-  if (!el || (el as HTMLInputElement).disabled) return false;
-  el.click();
-  return true;
+  if (!el || (el as HTMLInputElement).disabled) return { ok: false };
+  if (click) { el.click(); return { ok: true }; }
+  el.scrollIntoView({ block: 'center', inline: 'center' });
+  const r = el.getBoundingClientRect();
+  return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
 }
 
 /**
