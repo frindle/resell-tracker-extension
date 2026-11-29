@@ -534,13 +534,37 @@
     }
   });
 
+  // src/lib/realClickContent.ts
+  async function realClick(el) {
+    try {
+      el.scrollIntoView({ block: "center", inline: "center" });
+      await new Promise((r2) => requestAnimationFrame(() => r2()));
+      const r = el.getBoundingClientRect();
+      const x = Math.round(r.left + r.width / 2);
+      const y = Math.round(r.top + r.height / 2);
+      if (r.width < 1 || r.height < 1 || x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
+      const res = await chrome.runtime.sendMessage({ type: "REAL_CLICK", x, y });
+      return !!res?.ok;
+    } catch {
+      return false;
+    }
+  }
+  var import_browser_polyfill_min4;
+  var init_realClickContent = __esm({
+    "src/lib/realClickContent.ts"() {
+      "use strict";
+      import_browser_polyfill_min4 = __toESM(require_browser_polyfill_min(), 1);
+    }
+  });
+
   // src/content/walmart.ts
   var require_walmart = __commonJS({
     "src/content/walmart.ts"() {
-      var import_browser_polyfill_min4 = __toESM(require_browser_polyfill_min());
+      var import_browser_polyfill_min5 = __toESM(require_browser_polyfill_min());
       init_storage();
       init_api();
       init_scrapeConfig();
+      init_realClickContent();
       console.log("[WM] content script loaded", location.href);
       function parseMoney(text) {
         return parseFloat(text.replace(/[^0-9.-]/g, "")) || 0;
@@ -894,13 +918,11 @@
           check();
         });
       }
-      function clickNextPage() {
+      async function clickNextPage() {
         const btn = document.querySelector(getScrape("walmart").selectors.nextClick);
-        if (btn) {
-          btn.click();
-          return true;
-        }
-        return false;
+        if (!btn) return false;
+        if (!await realClick(btn)) btn.click();
+        return true;
       }
       async function startSync() {
         console.log("[WM] startSync called, syncing:", syncing, "url:", location.href);
@@ -944,7 +966,7 @@
             console.log("[WM] page", page, "scraped:", orders.length, "total:", allOrders.length, "hasOlder:", hasOlder);
             if (hasOlder) break;
             const fingerprint = getFirstBlockFingerprint();
-            if (!clickNextPage()) {
+            if (!await clickNextPage()) {
               console.log("[WM] no next page button, done");
               break;
             }

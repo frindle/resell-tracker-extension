@@ -7,6 +7,7 @@ import type { TabDriver, Watcher } from '../lib/planRun';
 import { planClick, planFill, planProbe, planRead } from '../lib/planPage';
 import { keepInTab } from '../lib/egiftPage';
 import { cardCamera } from './egiftShot';
+import { realClickAt } from './realClick';
 import { bringToFront } from './tabFront';
 
 const KEEPALIVE_MS = 20_000;
@@ -60,7 +61,14 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
     watch(opener) { const w = watchNewTabs(opener, hosts); watchers.push(w); return w; },
     adopt(tabId) { opened.add(tabId); },
     probe: (tab, req) => run(tab, planProbe, [req]),
-    async click(tab, spec, deny) { return (await run(tab, planClick, [spec, deny])) ?? 'none'; },
+    async click(tab, spec, deny) {
+      // Locate the element (planClick returns its coords without clicking), click it for real through
+      // the debugger, and fall back to the page's synthetic click when that is unavailable.
+      const loc = await run(tab, planClick, [spec, deny, false]);
+      if (!loc || loc.status !== 'ok') return loc?.status ?? 'none';
+      if (loc.x != null && loc.y != null && await realClickAt(tab, loc.x, loc.y)) return 'ok';
+      return (await run(tab, planClick, [spec, deny, true]))?.status ?? 'none';
+    },
     async fill(tab, spec, value, deny) { return !!(await run(tab, planFill, [spec, value, deny])); },
     read: (tab, spec) => run(tab, planRead, [spec]),
     async shoot(tab, selector) {

@@ -56,7 +56,12 @@ export function planProbe(req: ProbeReq): ProbeRes {
  * an orText regex over the clickables. Refuses (and does not click) an element whose text matches the
  * bundled denylist, or when the denylist cannot be compiled.
  */
-export function planClick(spec: ClickSpec, deny: string): 'ok' | 'none' | 'denied' {
+/** A planClick result: `status` is the old string. When it found an allowed element on a locating
+ * call (click=false), `x`/`y` are its viewport centre, for the background to click through the
+ * debugger (a trusted click, which el.click() is not). With click=true the function clicks
+ * synthetically itself, the fallback the background re-runs when the trusted click is unavailable. */
+export type PlanClickRes = { status: 'ok' | 'none' | 'denied'; x?: number; y?: number };
+export function planClick(spec: ClickSpec, deny: string, click = false): PlanClickRes {
   const rx = (src: string, flags: string) => { try { return src ? new RegExp(src, flags) : null; } catch { return null; } };
   const qa = (sel: string | undefined): HTMLElement[] => { try { return sel ? Array.from(document.querySelectorAll(sel)) as HTMLElement[] : []; } catch { return []; } };
   const label = (e: Element) => ((e as HTMLInputElement).value || e.textContent || '').trim();
@@ -70,10 +75,12 @@ export function planClick(spec: ClickSpec, deny: string): 'ok' | 'none' | 'denie
     const re = rx(spec.orText, 'i');
     if (re) el = qa(spec.page.clickables).find(e => re.test(label(e))) ?? null;
   }
-  if (!el || (el as HTMLInputElement).disabled) return 'none';
-  if (!denyRe || denyRe.test(label(el)) || denyRe.test(el.getAttribute('aria-label') ?? '')) return 'denied';
-  el.click();
-  return 'ok';
+  if (!el || (el as HTMLInputElement).disabled) return { status: 'none' };
+  if (!denyRe || denyRe.test(label(el)) || denyRe.test(el.getAttribute('aria-label') ?? '')) return { status: 'denied' };
+  if (click) { el.click(); return { status: 'ok' }; }
+  el.scrollIntoView({ block: 'center', inline: 'center' });
+  const r = el.getBoundingClientRect();
+  return { status: 'ok', x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
 }
 
 /** Sets an input's value (as typing would) and optionally submits its form. Same technique as enterEmail. */

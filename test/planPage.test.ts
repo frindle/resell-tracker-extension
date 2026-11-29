@@ -16,6 +16,10 @@ function page(html: string) {
   if (!Object.getOwnPropertyDescriptor(proto, 'innerText')) {
     Object.defineProperty(proto, 'innerText', { get(this: { textContent: string }) { return this.textContent; }, configurable: true });
   }
+  // linkedom has no layout: the locate path calls both, so stub them (a real browser supplies them).
+  const p = proto as Record<string, unknown>;
+  if (!p.scrollIntoView) p.scrollIntoView = function () {};
+  if (!p.getBoundingClientRect) p.getBoundingClientRect = function () { return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0 }; };
   return w.document as unknown as Document;
 }
 
@@ -60,21 +64,29 @@ test('click: by clickable label, selector, orText; denylisted text is refused an
   const seen: string[] = [];
   for (const id of ['cancel', 'n', 'pay']) d.getElementById(id)!.addEventListener('click', () => seen.push(id));
   d.querySelector('input[type=button]')!.addEventListener('click', () => seen.push('access'));
-  assert.equal(planClick({ page: page0, clickable: 'Access eGift' }, CLICK_DENY_SOURCE), 'ok');
-  assert.equal(planClick({ page: page0, clickable: 'cancel' }, CLICK_DENY_SOURCE), 'denied');
-  assert.equal(planClick({ page: page0, selector: '#pay' }, CLICK_DENY_SOURCE), 'denied');
-  assert.equal(planClick({ page: page0, selector: '#nothing', orText: '^next\\b' }, CLICK_DENY_SOURCE), 'ok');
-  assert.equal(planClick({ page: page0, clickable: 'missing' }, CLICK_DENY_SOURCE), 'none');
-  assert.equal(planClick({ page: page0, orText: '(' }, CLICK_DENY_SOURCE), 'none');
+  // Locating (the default) reports status without clicking anything.
+  assert.equal(planClick({ page: page0, clickable: 'Access eGift' }, CLICK_DENY_SOURCE).status, 'ok');
+  assert.equal(planClick({ page: page0, clickable: 'cancel' }, CLICK_DENY_SOURCE).status, 'denied');
+  assert.equal(planClick({ page: page0, selector: '#pay' }, CLICK_DENY_SOURCE).status, 'denied');
+  assert.equal(planClick({ page: page0, selector: '#nothing', orText: '^next\\b' }, CLICK_DENY_SOURCE).status, 'ok');
+  assert.equal(planClick({ page: page0, clickable: 'missing' }, CLICK_DENY_SOURCE).status, 'none');
+  assert.equal(planClick({ page: page0, orText: '(' }, CLICK_DENY_SOURCE).status, 'none');
+  assert.deepEqual(seen, []);
+  // The synthetic-click fallback (click=true) clicks only the allowed elements, never a denied or missing one.
+  assert.equal(planClick({ page: page0, clickable: 'Access eGift' }, CLICK_DENY_SOURCE, true).status, 'ok');
+  assert.equal(planClick({ page: page0, clickable: 'cancel' }, CLICK_DENY_SOURCE, true).status, 'denied');
+  assert.equal(planClick({ page: page0, selector: '#pay' }, CLICK_DENY_SOURCE, true).status, 'denied');
+  assert.equal(planClick({ page: page0, selector: '#nothing', orText: '^next\\b' }, CLICK_DENY_SOURCE, true).status, 'ok');
   assert.deepEqual(seen, ['access', 'n']);
-  assert.equal(planClick({ page: page0, clickable: 'Access eGift' }, '('), 'denied');
+  assert.equal(planClick({ page: page0, clickable: 'Access eGift' }, '(', true).status, 'denied');
 });
 
 test('click: a disabled button is not clicked', () => {
   const d = page(`<input id="x-wdt-nav-next" type="button" value="Next" disabled>`);
   let n = 0;
   d.getElementById('x-wdt-nav-next')!.addEventListener('click', () => n++);
-  assert.equal(planClick({ page: page0, selector: 'input[id$="wdt-nav-next"]' }, CLICK_DENY_SOURCE), 'none');
+  assert.equal(planClick({ page: page0, selector: 'input[id$="wdt-nav-next"]' }, CLICK_DENY_SOURCE).status, 'none');
+  assert.equal(planClick({ page: page0, selector: 'input[id$="wdt-nav-next"]' }, CLICK_DENY_SOURCE, true).status, 'none');
   assert.equal(n, 0);
 });
 

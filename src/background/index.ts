@@ -5,6 +5,7 @@ import { startAmazonRun, startTrackingRun, startVisitRun, closeOrphanRunTab, not
 import { runCarrierItems, parseCarrierPayload, carrierRunActive } from './carrierRun';
 import { runEgiftOrder, egiftRunActive } from './egiftRun';
 import { runEgiftPlan } from './egiftPlan';
+import { realClickAt } from './realClick';
 import { parseEgiftPayload } from '../lib/egiftCommand';
 import { trackCommandPlan } from '../lib/trackCommand';
 import { visitCommandPlan } from '../lib/visitCommand';
@@ -249,6 +250,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'PING') {
     sendResponse({ ok: true });
     return;
+  }
+
+  // A content script asks for a trusted click (isTrusted=true, with a user gesture) at a viewport
+  // point in its own tab. The content side keeps a synthetic fallback, so ok:false is fine.
+  if (message.type === 'REAL_CLICK') {
+    const tabId = sender.tab?.id;
+    if (tabId == null) { sendResponse({ ok: false }); return true; }
+    realClickAt(tabId, Number(message.x), Number(message.y))
+      .then(ok => sendResponse({ ok }))
+      .catch(() => sendResponse({ ok: false }));
+    return true; // async response
   }
 
   // Content scripts forward their console.log/warn here so the scrape
