@@ -65,7 +65,11 @@ test('redemption page: Access eGift is found and clicked, Send Gift never', () =
   assert.equal(readCard(s, cfg.pats), null);
   const clicks: string[] = [];
   for (const b of Array.from(d.querySelectorAll('button'))) b.addEventListener('click', e => clicks.push((e.target as HTMLElement).id));
-  assert.equal(clickOpen(cfg.page), true);
+  // Locating (the default) finds the Access eGift button and reports it, without clicking.
+  assert.equal(clickOpen(cfg.page).ok, true);
+  assert.deepEqual(clicks, []);
+  // The synthetic-click fallback (click=true) clicks it, and only it (never Send Gift).
+  assert.deepEqual(clickOpen(cfg.page, true), { ok: true });
   assert.deepEqual(clicks, ['open1']);
 });
 
@@ -89,7 +93,11 @@ test('print page: Next is the wdt-nav-next input', () => {
   const d = page(PRINT(1, 'ABCD-EFGH-1234'));
   let clicked = '';
   for (const el of Array.from(d.querySelectorAll('input'))) el.addEventListener('click', e => { clicked = (e.target as HTMLElement).id; });
-  assert.equal(clickNext(cfg.page), true);
+  // Locating (the default) finds Next and reports it, without clicking.
+  assert.equal(clickNext(cfg.page).ok, true);
+  assert.equal(clicked, '');
+  // The synthetic-click fallback (click=true) clicks the wdt-nav-next input.
+  assert.deepEqual(clickNext(cfg.page, true), { ok: true });
   assert.equal(clicked, 'j_idt9:wdt-nav-next');
 });
 
