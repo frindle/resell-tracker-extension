@@ -16,6 +16,10 @@ function page(html: string) {
   if (!Object.getOwnPropertyDescriptor(proto, 'innerText')) {
     Object.defineProperty(proto, 'innerText', { get(this: { textContent: string }) { return this.textContent; }, configurable: true });
   }
+  // linkedom has no layout: the locate path calls both, so stub them (a real browser supplies them).
+  const p = proto as Record<string, unknown>;
+  if (!p.scrollIntoView) p.scrollIntoView = function () {};
+  if (!p.getBoundingClientRect) p.getBoundingClientRect = function () { return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0 }; };
   return w.document as unknown as Document;
 }
 
