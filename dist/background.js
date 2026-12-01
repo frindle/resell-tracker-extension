@@ -3426,18 +3426,21 @@
   // src/lib/returnLabel.ts
   var MAX_PARTS = 6;
   var MAX_PART_BYTES = 5 * 1024 * 1024;
+  var MAX_PAGE_PDF_BYTES = 15 * 1024 * 1024;
   var RMA = /^[A-Za-z0-9]{6,40}$/;
   var LABEL_PATH = /^\/spr\/returns\/label\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
   var UPS = /\b1Z[0-9A-Z]{16}\b/;
   var ALT_ROLE = {
     "return mailing label": "label",
     "return authorization slip": "slip",
-    "hazmat label": "hazmat"
+    "hazmat label": "hazmat",
+    "qr code label": "qr"
   };
   var ROLE_HOST = {
     label: "www.amazon.com",
     slip: "trans-rmabarcode-images-na.s3.amazonaws.com",
-    hazmat: "transportation-hazmat-images.s3.amazonaws.com"
+    hazmat: "transportation-hazmat-images.s3.amazonaws.com",
+    qr: "trans-qrcode-images-na.s3.amazonaws.com"
   };
   var IMAGE_HOSTS = Object.values(ROLE_HOST);
   function roleForAlt(alt) {
@@ -3493,6 +3496,10 @@
     }
     return out;
   }
+  function pageFormat(found) {
+    if (found.label) return "label";
+    return found.qr ? "qr" : "none";
+  }
   function hasImageMagic(b) {
     if (b.length >= 6 && b[0] === 71 && b[1] === 73 && b[2] === 70 && b[3] === 56 && (b[4] === 55 || b[4] === 57) && b[5] === 97) return true;
     if (b.length >= 8 && b[0] === 137 && b[1] === 80 && b[2] === 78 && b[3] === 71 && b[4] === 13 && b[5] === 10 && b[6] === 26 && b[7] === 10) return true;
@@ -3502,6 +3509,17 @@
     if (b.length === 0 || b.length > MAX_PART_BYTES) return { ok: false, error: "bad size" };
     if (!hasImageMagic(b)) return { ok: false, error: "not an image" };
     return { ok: true };
+  }
+  function checkPagePdf(b64) {
+    if (typeof b64 !== "string" || b64.length < 8) return { ok: false, error: "bad size" };
+    if (b64.length > Math.ceil(MAX_PAGE_PDF_BYTES / 3) * 4) return { ok: false, error: "bad size" };
+    let head;
+    try {
+      head = atob(b64.slice(0, 8));
+    } catch {
+      return { ok: false, error: "not a pdf" };
+    }
+    return head.startsWith("%PDF-") ? { ok: true } : { ok: false, error: "not a pdf" };
   }
   function toBase64(b) {
     let s = "";
@@ -3529,11 +3547,40 @@
     return { status: "failed", error: `tracker answered ${status}${why}` };
   }
 
+  // src/background/pagePdf.ts
+  var PRINT_TIMEOUT_MS = 2e4;
+  var sleep5 = (ms) => new Promise((r) => setTimeout(r, ms));
+  function pdfAvailable() {
+    return typeof chrome.debugger?.attach === "function";
+  }
+  async function printPagePdf(tabId) {
+    if (!pdfAvailable()) return null;
+    const target = { tabId };
+    let attached = false;
+    try {
+      await chrome.debugger.attach(target, "1.3");
+      attached = true;
+      await sleep5(500);
+      const r = await Promise.race([
+        chrome.debugger.sendCommand(target, "Page.printToPDF", { printBackground: true }),
+        sleep5(PRINT_TIMEOUT_MS).then(() => "timeout")
+      ]);
+      if (r === "timeout") return null;
+      const data = r?.data;
+      return checkPagePdf(data).ok ? data : null;
+    } catch {
+      return null;
+    } finally {
+      if (attached) await chrome.debugger.detach(target).catch(() => {
+      });
+    }
+  }
+
   // src/background/returnLabelRun.ts
   var POLL_MS2 = 1500;
   var WAIT_MS2 = 3e4;
   var KEEPALIVE_MS5 = 2e4;
-  var sleep5 = (ms) => new Promise((r) => setTimeout(r, ms));
+  var sleep6 = (ms) => new Promise((r) => setTimeout(r, ms));
   var running3 = false;
   function returnLabelRunActive() {
     return running3;
@@ -3569,17 +3616,18 @@
       let text = "";
       const deadline = Date.now() + WAIT_MS2;
       while (Date.now() < deadline) {
-        await sleep5(POLL_MS2);
+        await sleep6(POLL_MS2);
         try {
           const r2 = (await chrome.scripting.executeScript({ target: { tabId }, func: readPage2 }))[0]?.result;
           if (!r2) continue;
           found = pickImages(r2.imgs);
           text = r2.text;
-          if (found.label) break;
+          if (pageFormat(found) !== "none") break;
         } catch {
         }
       }
-      if (!found.label) {
+      const format = pageFormat(found);
+      if (format === "none") {
         let signedOut = false;
         try {
           signedOut = /\/ap\/signin|\/ax\/claim/.test((await chrome.tabs.get(tabId)).url ?? "");
@@ -3588,7 +3636,18 @@
         return { status: "failed", error: signedOut ? "signed out of Amazon" : "label image not found" };
       }
       const parts = [];
-      for (const role of ["label", "slip", "hazmat"]) {
+      let pagePdf;
+      if (format === "qr") {
+        try {
+          parts.push({ role: "qr", data: toBase64(await fetchBytes("qr", found.qr)) });
+        } catch (e) {
+          return { status: "failed", error: String(e instanceof Error ? e.message : "qr fetch failed").slice(0, 60) };
+        }
+        const pdf = await printPagePdf(tabId);
+        pagePdf = pdf != null;
+        if (pdf) parts.push({ role: "page", data: pdf });
+      }
+      for (const role of format === "qr" ? [] : ["label", "slip", "hazmat"]) {
         const src = found[role];
         if (!src) {
           if (role === "label") return { status: "failed", error: "label image not found" };
@@ -3610,7 +3669,7 @@
       } catch {
       }
       const report = parseReturnLabelAnswer(r.status, answer);
-      return report.status === "done" ? { status: "done", result: { ...report.result, parts: parts.length } } : report;
+      return report.status === "done" ? { status: "done", result: { ...report.result, parts: parts.length, ...format === "qr" ? { format: "qr", pagePdf, ...pagePdf ? {} : { note: "page PDF skipped" } } : {} } } : report;
     } catch (e) {
       return { status: "failed", error: `error ${e instanceof Error && e.name ? e.name : typeof e}`.slice(0, 60) };
     } finally {
@@ -3734,7 +3793,7 @@
   var ordersTimeoutMs = () => S().timeoutsMs.ordersTimeoutMs;
   var detailDelayMs = () => S().timeoutsMs.detailDelayMs;
   var pollMs = () => S().timeoutsMs.pollMs;
-  var sleep6 = (ms) => new Promise((r) => setTimeout(r, ms));
+  var sleep7 = (ms) => new Promise((r) => setTimeout(r, ms));
   var MAIN = "MAIN";
   var active2 = false;
   var sweeping = true;
@@ -3834,7 +3893,7 @@
     while (Date.now() < end) {
       const verdict = judgeTab(await look(tabId));
       if (verdict !== "wait") return verdict;
-      await sleep6(pollMs());
+      await sleep7(pollMs());
     }
     const last = await look(tabId);
     return judgeTab(last) === "ready" ? "ready" : judgeDeadline(last);
@@ -3907,7 +3966,7 @@
           deferred = orderNumbers.length - i;
           break;
         }
-        if (i > 0) await sleep6(detailDelayMs());
+        if (i > 0) await sleep7(detailDelayMs());
         const n = orderNumbers[i];
         await inPage(tabId, ((h) => {
           location.hash = h;
@@ -3936,7 +3995,7 @@
       const o = await inPage(tabId, ((k) => (window.__costcoOrderDetails ?? {})[k] ?? null), [orderNumber]);
       if (o) return o;
       if (judgeTab(await look(tabId)) === "signed-out") return "signed-out";
-      await sleep6(pollMs());
+      await sleep7(pollMs());
     }
     return null;
   }

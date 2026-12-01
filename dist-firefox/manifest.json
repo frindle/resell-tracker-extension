@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Reselling Tracker Sync",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "description": "Auto-syncs Amazon and Walmart orders to your Resell Tracker instance",
   "permissions": [
     "storage",
@@ -18,7 +18,8 @@
     "https://www.ups.com/*",
     "https://www.memberedelivery.com/*",
     "https://trans-rmabarcode-images-na.s3.amazonaws.com/*",
-    "https://transportation-hazmat-images.s3.amazonaws.com/*"
+    "https://transportation-hazmat-images.s3.amazonaws.com/*",
+    "https://trans-qrcode-images-na.s3.amazonaws.com/*"
   ],
   "optional_host_permissions": [
     "http://*/*",
