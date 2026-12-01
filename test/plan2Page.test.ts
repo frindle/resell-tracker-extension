@@ -17,7 +17,7 @@ function page(html: string, href = 'https://shop.example.com/page') {
   const proto = (w.HTMLElement as { prototype: object }).prototype as Record<string, unknown>;
   if (!Object.getOwnPropertyDescriptor(proto, 'innerText')) Object.defineProperty(proto, 'innerText', { get(this: { textContent: string }) { return this.textContent; }, configurable: true });
   if (!proto.scrollIntoView) proto.scrollIntoView = function () {};
-  if (!proto.getBoundingClientRect) proto.getBoundingClientRect = function () { return { left: 10, top: 20, width: 30, height: 40, right: 0, bottom: 0, x: 0, y: 0 }; };
+  proto.getBoundingClientRect = function () { return { left: 10, top: 20, width: 30, height: 40, right: 0, bottom: 0, x: 0, y: 0 }; };
   return w.document as Document;
 }
 

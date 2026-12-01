@@ -4736,7 +4736,11 @@
     const want = value.trim().toLowerCase();
     const opt = Array.from(el.options).find((o) => o.value.toLowerCase() === want || (o.textContent ?? "").trim().toLowerCase() === want);
     if (!opt) return false;
-    el.value = opt.value;
+    for (const o of Array.from(el.options)) o.selected = o === opt;
+    try {
+      el.value = opt.value;
+    } catch {
+    }
     for (const t of ["input", "change"]) el.dispatchEvent(new Event(t, { bubbles: true }));
     return true;
   }
@@ -4830,7 +4834,7 @@
     };
     let imgs = [];
     try {
-      imgs = spec.selector ? Array.from(document.querySelectorAll(spec.selector)) : Array.from(document.images);
+      imgs = spec.selector ? Array.from(document.querySelectorAll(spec.selector)) : Array.from(document.querySelectorAll("img"));
     } catch {
       imgs = [];
     }

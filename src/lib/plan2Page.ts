@@ -77,7 +77,8 @@ export function p2Select(selector: string, value: string): boolean {
   const want = value.trim().toLowerCase();
   const opt = Array.from(el.options).find(o => o.value.toLowerCase() === want || (o.textContent ?? '').trim().toLowerCase() === want);
   if (!opt) return false;
-  el.value = opt.value;
+  for (const o of Array.from(el.options)) o.selected = o === opt;
+  try { el.value = opt.value; } catch { /* the selected flag above is enough */ }
   for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, { bubbles: true }));
   return true;
 }
@@ -146,7 +147,7 @@ export function p2Read(spec: Pick<ReadSpec2, 'fields' | 'list' | 'url'>): unknow
 export function p2FindImage(spec: ImageSpec): { url: string } | { b64: string } | null {
   const rx = (src: string | undefined) => { try { return src ? new RegExp(src, 'i') : null; } catch { return null; } };
   let imgs: HTMLImageElement[] = [];
-  try { imgs = spec.selector ? Array.from(document.querySelectorAll(spec.selector)) as HTMLImageElement[] : Array.from(document.images); } catch { imgs = []; }
+  try { imgs = spec.selector ? Array.from(document.querySelectorAll(spec.selector)) as HTMLImageElement[] : Array.from(document.querySelectorAll('img')) as HTMLImageElement[]; } catch { imgs = []; }
   const altRe = rx(spec.altRx);
   const srcRe = rx(spec.srcRx);
   const el = imgs.find(i => {

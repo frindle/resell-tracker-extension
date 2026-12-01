@@ -17,7 +17,8 @@ interface FakeOpts {
 class Fake implements Driver2 {
   log: string[] = []; posts: Array<{ path: string; body: any }> = []; fetched: Array<{ url: string; cred: boolean }> = []; datas: any[] = []; fills: string[] = [];
   clock = 0; closed = 0; denyArg = ''; nextTab = 1; hostNow: string;
-  constructor(public o: FakeOpts = {}) { this.hostNow = o.host ?? 'shop.example.com'; }
+  o: FakeOpts;
+  constructor(o: FakeOpts = {}) { this.o = o; this.hostNow = o.host ?? 'shop.example.com'; }
   async open(url: string) { this.log.push(`open`); this.hostNow = new URL(url).hostname; return this.nextTab++; }
   async navigate(_t: number, url: string) { this.log.push('navigate'); this.hostNow = new URL(url).hostname; }
   async host() { return this.hostNow; }
