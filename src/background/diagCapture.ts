@@ -4,13 +4,19 @@
 import { buildDiag, readRawPage, type PageDiag } from '../lib/pageDiag.ts';
 
 let last: PageDiag | null = null;
+const CAPTURE_MS = 3000;
 
 /** Reads the tab as it is now and keeps the shaped result. Never throws; a tab that is gone or a page that refuses leaves the slot as it was. */
 export async function captureDiag(tabId: number | undefined): Promise<void> {
   if (tabId == null) return;
   try {
-    const res = await chrome.scripting.executeScript({ target: { tabId }, func: readRawPage });
-    const raw = res[0]?.result;
+    // Capped: a page that never finishes loading must not hold up closing its tab and ending the run.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const res = await Promise.race([
+      chrome.scripting.executeScript({ target: { tabId }, func: readRawPage, injectImmediately: true }),
+      new Promise<null>(done => { timer = setTimeout(() => done(null), CAPTURE_MS); }),
+    ]).finally(() => clearTimeout(timer));
+    const raw = res?.[0]?.result;
     if (raw) last = buildDiag(raw);
   } catch { /* tab closed, or a page the extension may not read */ }
 }
