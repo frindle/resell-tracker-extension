@@ -184,3 +184,16 @@ test('file sniffing and frame merging', () => {
   assert.deepEqual(mergeReads({ list: { selector: 'li', max: 3, fields: {} } }, [[1, 2], [3, 4]]), [1, 2, 3]);
   assert.equal(mergeReads({ url: true }, [null, 'https://shop.example.com/a']), 'https://shop.example.com/a');
 });
+
+test('urlDenied and textDenied read paths, queries and bodies as words', async () => {
+  const { urlDenied, textDenied, FILL_DENY_NAME } = await import('../src/lib/plan2.ts');
+  assert.equal(urlDenied('https://shop.example.com/account/signOut'), true);
+  assert.equal(urlDenied('https://shop.example.com/a?action=cancel-order'), true);
+  assert.equal(urlDenied('https://shop.example.com/returns/label'), false);
+  assert.equal(urlDenied('not a url'), true);
+  assert.equal(textDenied('{"x":"placeOrder"}'), true);
+  assert.equal(textDenied('{"x":"hello"}'), false);
+  assert.equal(urlDenied('https://shop.example.com/returns/label', ['label']), true);
+  for (const n of ['cvn', 'card_expiry', 'verificationCode', 'creditcard'.replace('creditcard', 'credit-card')]) assert.equal(FILL_DENY_NAME.test(n.toLowerCase()), true, n);
+  assert.equal(clickDenied2('Log off'), true);
+});

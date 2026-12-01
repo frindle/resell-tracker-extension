@@ -6,7 +6,7 @@
 // Values (plan text, keys, signatures) are never logged.
 import { BUNDLED_PLANS, validatePlanFile, type PlanFile } from './stepPlan.ts';
 import { PLAN_PUBLIC_KEY_B64 } from './planKey.ts';
-import { INTERPRETER_VERSION, STEP_NAMES } from './plan2.ts';
+import { INTERPRETER_VERSION, STEP_NAMES, type Plan2 } from './plan2.ts';
 
 /** Query the tracker gets with each plan fetch: what this interpreter can run (capability negotiation). */
 export const NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(',')}`;
@@ -156,4 +156,21 @@ export async function loadRemotePlans(tracker: { base: string; headers: Record<s
 export function describePlanStatus(s: { source: PlanSource; version: number; code: PlanStatusCode } | null | undefined): string {
   const x = s ?? { source: 'bundled' as const, version: BUNDLED_PLANS?.version ?? 0, code: 'no-tracker' as const };
   return `Plans v${x.version} (${x.source}, ${x.code})`;
+}
+
+/** What a plan name resolves to in a selected plan file. */
+export type PlanPick = { kind: 'plan'; plan: Plan2; version: number } | { kind: 'unavailable'; reason: string } | { kind: 'unknown' };
+
+/**
+ * The named plan in the selected file. When the file is the verified remote one, it is the authority: a plan it does
+ * not list was dropped on purpose (revoked), and the bundled copy is NOT used. The bundled file answers only when
+ * it is the selected one (no verified remote file is stored).
+ */
+export function pickPlan(sel: SelectedPlans, name: string): PlanPick {
+  const f = sel.file;
+  const p = f?.plans2?.[name];
+  if (f && p) return { kind: 'plan', plan: p, version: f.version };
+  const why = f?.unavailable?.[name];
+  if (f && why) return { kind: 'unavailable', reason: why };
+  return { kind: 'unknown' };
 }

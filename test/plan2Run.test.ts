@@ -306,3 +306,50 @@ test('the bundled amazonReturnLabel plan: printed label format and QR format', a
   const out = new Fake({ host: 'www.amazon.com', conds: c => c.url !== undefined });
   assert.equal((await runPlan2('amazonReturnLabel', p, 2, out, inputs, {})).result.failure?.code, 'signed-out');
 });
+
+test('deny: navigate and fetch urls and fetch bodies on the deny list are refused', async () => {
+  const nav = plan([OPEN, { id: 'n', do: 'navigate', url: 'https://shop.example.com/account/signOut' }]);
+  const d = new Fake();
+  assert.equal((await run(nav, d)).result.failure?.code, 'url-denied');
+  assert.equal(d.log.filter(x => x === 'navigate').length, 0);
+  const f = plan([OPEN, { id: 'f', do: 'fetch', url: 'https://shop.example.com/api/cancel-order?id=1', method: 'GET', into: 'x' }]);
+  const fd = new Fake();
+  assert.equal((await run(f, fd)).result.failure?.code, 'url-denied');
+  assert.equal(fd.datas.length, 0);
+  const b = plan([OPEN, { id: 'f', do: 'fetch', url: 'https://shop.example.com/api', method: 'POST', body: { action: 'placeOrder' }, into: 'x' }]);
+  const bd = new Fake();
+  assert.equal((await run(b, bd)).result.failure?.code, 'body-denied');
+  assert.equal(bd.datas.length, 0);
+});
+
+test('taint: a value built from several sites keeps every origin', async () => {
+  const p = plan([
+    OPEN,
+    { id: 'r', do: 'read', fields: { tok: { selector: '#t' } }, into: 'page' },
+    { id: 'n', do: 'navigate', url: 'https://cdn.example.org/ok' },
+    { id: 'r2', do: 'read', fields: { other: { selector: '#t' } }, into: 'page2' },
+    { id: 's', do: 'set', into: 'both', value: '{page.tok}-{page2.other}' },
+    { id: 'go', do: 'navigate', url: 'https://cdn.example.org/x?t={both}' },
+  ]);
+  const d = new Fake({ reads: { fields: { tok: 'abc', other: 'def' } } });
+  const r = await run(p, d);
+  assert.equal(r.result.failure?.code, 'url-not-allowed');
+});
+
+test('names: a step may not write an input name', async () => {
+  const p = { format: 2, hosts: ['shop.example.com'], inputs: { u: { type: 'url' }, id: { type: 'id', pattern: '^[A-Z0-9]+$' } }, steps: [OPEN, { id: 'r', do: 'read', fields: { a: { selector: '#t' } }, into: 'id' }] };
+  assert.equal(validatePlan2(p).ok, false);
+});
+
+test('tabs: tabs the page opens count against the cap', async () => {
+  const p = plan([OPEN, { id: 'w', do: 'scroll', to: 'top' }]);
+  const d = new Fake() as Fake & { tabCount: () => number };
+  d.tabCount = () => 99;
+  assert.equal((await run(p, d)).result.failure?.code, 'too-many-tabs');
+});
+
+test('fetch: a body the driver reports as over the cap fails', async () => {
+  const p = plan([OPEN, { id: 'f', do: 'fetch', url: 'https://shop.example.com/api', method: 'GET', into: 'x' }]);
+  const d = new Fake({ data: { status: 200, text: 'x', tooBig: true } as never });
+  assert.equal((await run(p, d)).result.failure?.code, 'fetch-too-big');
+});

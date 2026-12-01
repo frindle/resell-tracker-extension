@@ -4,7 +4,7 @@
 // (a value read from one site is never put in a URL or body sent to another) and the step/time caps.
 // Values read from pages live only in memory here: failure reports carry fixed words, never values.
 import {
-  PLAN2_CAPS, DEFAULT_IMAGE_BYTES, PLAN2_ENDPOINTS, INTERPRETER_VERSION, denySource, effectiveLimits2, lookupPath, sameSite, sniffFile, urlOnHosts, wholeRef,
+  PLAN2_CAPS, DEFAULT_IMAGE_BYTES, PLAN2_ENDPOINTS, INTERPRETER_VERSION, denySource, effectiveLimits2, lookupPath, sameSite, sniffFile, textDenied, urlDenied, urlOnHosts, wholeRef,
   type ClickSpec2, type Cond2, type ImageSpec, type PageCond, type Plan2, type ReadSpec2, type Step2,
 } from './plan2.ts';
 
@@ -24,18 +24,20 @@ export interface Driver2 {
   scroll(tab: number, to: string): Promise<boolean>;
   read(tab: number, spec: Pick<ReadSpec2, 'fields' | 'list' | 'url'>, allFrames: boolean): Promise<unknown>;
   findImage(tab: number, spec: ImageSpec): Promise<{ url: string } | { b64: string } | null>;
-  /** Fetches bytes (base64); `credentials` only when the caller found the host same-site with the tab. */
-  fetchBytes(tab: number, url: string, credentials: boolean, maxBytes: number): Promise<string | null>;
+  /** Fetches bytes (base64); `credentials` only when the caller found the host same-site with the tab. A redirect off `hosts` fails; the size is capped while reading. */
+  fetchBytes(tab: number, url: string, credentials: boolean, maxBytes: number, hosts: readonly string[]): Promise<string | null>;
   /** Prints the tab to PDF (base64), or null when it cannot. */
   pdf(tab: number): Promise<string | null>;
   /** Clicks, intercepts the download the page starts, cancels it and returns its URL. */
   captureDownload(tab: number, spec: ClickSpec2, deny: string, timeoutMs: number): Promise<'none' | 'denied' | 'nodownload' | { url: string }>;
-  fetchData(tab: number | null, url: string, method: 'GET' | 'POST', headers: Record<string, string>, body: string | undefined, maxBytes: number): Promise<{ status: number; text: string } | null>;
+  fetchData(tab: number | null, url: string, method: 'GET' | 'POST', headers: Record<string, string>, body: string | undefined, maxBytes: number, hosts: readonly string[]): Promise<{ status: number; text: string; tooBig?: boolean } | null>;
   /** POSTs JSON to a tracker path resolved from a bundled endpoint name; true when saved. */
   post(path: string, body: unknown): Promise<boolean>;
   /** Hook for src/lib/pageDiag.ts (sanitized page snapshot on failure). Not wired yet; see plan2Command.ts. */
   diag?(tab: number): Promise<unknown>;
   closeAll(): Promise<void>;
+  /** Tabs this run has open, including ones a page opened itself. Absent: the interpreter counts its own `open` steps. */
+  tabCount?(): number;
   sleep(ms: number): Promise<void>;
   now(): number;
 }
@@ -63,8 +65,9 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
   const lim = effectiveLimits2(plan);
   const deny = denySource(plan.deny);
   const vars: Vars = { ...rawInputs };
-  /** The host a variable's value was read from (inputs have none). */
-  const origin: Record<string, string> = {};
+  /** The hosts a variable's value was read from (inputs have none). A value built from several variables keeps every origin. */
+  const origin: Record<string, string[]> = {};
+  const inputNames = new Set(Object.keys(plan.inputs));
   const files: Record<string, FileVal> = {};
   const trace: string[] = [];
   const start = driver.now();
@@ -82,7 +85,7 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
   /** Resolves a template. A whole-reference keeps its type; otherwise values are joined as text. Returns the origins touched. */
   function resolve(s: string): { value: unknown; origins: string[] } | null {
     const origins: string[] = [];
-    const touch = (ref: string) => { const o = origin[ref.split('.')[0]]; if (o) origins.push(o); };
+    const touch = (ref: string) => { const o = origin[ref.split('.')[0]]; if (o) origins.push(...o); };
     const whole = wholeRef(s);
     if (whole) { const v = lookupPath(vars, whole); touch(whole); return v === undefined ? null : { value: v, origins }; }
     let bad = false;
@@ -128,14 +131,16 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
   async function exec(step: Step2): Promise<Flow> {
     if (++executed > lim.steps) return fail(step, 'too-many-steps');
     if (driver.now() - start > lim.runMs) return fail(step, 'run-timeout');
+    if (driver.tabCount && driver.tabCount() > lim.tabs) return fail(step, 'too-many-tabs');
     trace.push(step.id);
     const optional = step.optional === true;
     const miss = (dflt: string, detail: string): Flow => (optional ? 'next' : fail(step, elseCode(step, dflt), detail));
     switch (step.do) {
       case 'open': {
-        if (tabs >= lim.tabs) return fail(step, 'too-many-tabs');
+        if ((driver.tabCount ? driver.tabCount() : tabs) >= lim.tabs) return fail(step, 'too-many-tabs');
         const u = urlFor(step.url);
         if (!u) return fail(step, 'url-not-allowed', 'url is not on a plan host');
+        if (urlDenied(u.url, plan.deny)) return fail(step, 'url-denied', 'the url is on the deny list');
         tab = await driver.open(u.url);
         tabs++;
         return 'next';
@@ -143,6 +148,7 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
       case 'navigate': {
         const u = urlFor(step.url);
         if (!u) return fail(step, 'url-not-allowed', 'url is not on a plan host');
+        if (urlDenied(u.url, plan.deny)) return fail(step, 'url-denied', 'the url is on the deny list');
         await driver.navigate(need(), u.url);
         return 'next';
       }
@@ -188,8 +194,9 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         const empty = value == null || (Array.isArray(value) && !value.length)
           || (typeof value === 'object' && !Array.isArray(value) && Object.values(value as object).every(x => x == null));
         if (empty && step.required === true) return fail(step, elseCode(step, 'read-empty'), 'nothing matched');
+        if (inputNames.has(step.into)) return fail(step, 'name-clash', 'a step may not write an input name');
         vars[step.into] = value;
-        origin[step.into] = await driver.host(need());
+        origin[step.into] = [await driver.host(need())];
         return 'next';
       }
       case 'image': {
@@ -202,11 +209,12 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         else {
           if (!urlOnHosts(found.url, hosts, opts.trackerHost)) return miss('image-host', 'image is not on an allowed host');
           const ih = new URL(found.url).hostname.toLowerCase();
-          b64 = await driver.fetchBytes(need(), found.url, sameSite(ih, await driver.host(need())), max);
+          b64 = await driver.fetchBytes(need(), found.url, sameSite(ih, await driver.host(need())), max, hosts);
         }
         const f = await fileFrom(step, b64, max);
         if (f === 'missing') return miss('image-not-found', 'image could not be fetched');
         if (f === 'bad') return miss('image-invalid', 'image failed the type or size check');
+        if (inputNames.has(step.into)) return fail(step, 'name-clash', 'a step may not write an input name');
         files[step.into] = f; vars[step.into] = { file: step.into, format: f.format, bytes: b64Bytes(f.b64) };
         return 'next';
       }
@@ -215,6 +223,7 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         const b64 = await driver.pdf(need());
         const f = await fileFrom({ ...step, formats: ['pdf'] } as Step2, b64, max);
         if (typeof f === 'string') return miss(f === 'bad' ? 'pdf-invalid' : 'pdf-unavailable', 'the page could not be printed to a valid PDF');
+        if (inputNames.has(step.into)) return fail(step, 'name-clash', 'a step may not write an input name');
         files[step.into] = f; vars[step.into] = { file: step.into, format: 'pdf', bytes: b64Bytes(f.b64) };
         return 'next';
       }
@@ -227,10 +236,11 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         if (r === 'nodownload') return miss('download-not-started', 'the page started no download');
         if (!urlOnHosts(r.url, hosts, opts.trackerHost)) return miss('download-host', 'download is not on an allowed host');
         const dh = new URL(r.url).hostname.toLowerCase();
-        const b64 = await driver.fetchBytes(need(), r.url, sameSite(dh, await driver.host(need())), max);
+        const b64 = await driver.fetchBytes(need(), r.url, sameSite(dh, await driver.host(need())), max, hosts);
         const f = await fileFrom(step, b64, max);
         if (f === 'missing') return miss('download-failed', 'the file could not be fetched');
         if (f === 'bad') return miss('download-invalid', 'the file failed the type or size check');
+        if (inputNames.has(step.into)) return fail(step, 'name-clash', 'a step may not write an input name');
         files[step.into] = f; vars[step.into] = { file: step.into, format: f.format, bytes: b64Bytes(f.b64) };
         return 'next';
       }
@@ -254,10 +264,12 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         }
         const method: 'GET' | 'POST' = step.method === 'POST' ? 'POST' : 'GET';
         const headers = { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(step.headers ?? {}) } as Record<string, string>;
-        const res = await driver.fetchData(tab, u.url, method, headers, body, PLAN2_CAPS.fetchBytes);
+        if (urlDenied(u.url, plan.deny)) return fail(step, 'url-denied', 'the url is on the deny list');
+        if (body !== undefined && (body.length > PLAN2_CAPS.fetchBody || textDenied(body, plan.deny))) return fail(step, 'body-denied', 'the body is too big or on the deny list');
+        const res = await driver.fetchData(tab, u.url, method, headers, body, PLAN2_CAPS.fetchBytes, plan.hosts);
         if (!res) return fail(step, elseCode(step, 'fetch-failed'), 'request failed');
         if (res.status < 200 || res.status >= 300) return fail(step, elseCode(step, 'fetch-failed'), `status ${res.status}`);
-        if (res.text.length > PLAN2_CAPS.fetchBytes) return fail(step, 'fetch-too-big');
+        if (res.tooBig || res.text.length > PLAN2_CAPS.fetchBytes) return fail(step, 'fetch-too-big');
         let out: unknown = res.text;
         if (step.as !== 'text') {
           let parsed: unknown;
@@ -269,8 +281,9 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
             out = picked;
           }
         }
+        if (inputNames.has(step.into)) return fail(step, 'name-clash', 'a step may not write an input name');
         vars[step.into] = out;
-        origin[step.into] = u.host;
+        origin[step.into] = [u.host];
         return 'next';
       }
       case 'set': {
@@ -278,9 +291,14 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         if (typeof v === 'string') {
           const r = resolve(v);
           if (!r) return fail(step, 'bad-value', 'value did not resolve');
+          if (inputNames.has(step.into)) return fail(step, 'name-clash', 'a step may not write an input name');
           vars[step.into] = r.value;
-          if (r.origins[0]) origin[step.into] = r.origins[0];
-        } else vars[step.into] = v;
+          if (r.origins.length) origin[step.into] = [...new Set(r.origins)]; else delete origin[step.into];
+        } else {
+          if (inputNames.has(step.into)) return fail(step, 'name-clash', 'a step may not write an input name');
+          vars[step.into] = v;
+          delete origin[step.into];
+        }
         return 'next';
       }
       case 'if': {
@@ -291,9 +309,10 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         const src = lookupPath(vars, step.in);
         const list = Array.isArray(src) ? src.slice(0, Math.min(step.max, PLAN2_CAPS.each)) : [];
         const o = origin[(step.in as string).split('.')[0]];
+        if (inputNames.has(step.as)) return fail(step, 'name-clash', 'a step may not write an input name');
         for (const item of list) {
           vars[step.as] = item;
-          if (o) origin[step.as] = o;
+          if (o) origin[step.as] = o; else delete origin[step.as];
           const f = await runBlock(step.steps);
           if (f === 'break') break;
           if (f !== 'next') return f;
@@ -314,6 +333,7 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
             return v;
           };
           try { data = subst(step.data); } catch { return fail(step, 'bad-value', 'data did not resolve'); }
+          if (JSON.stringify(data).length > PLAN2_CAPS.postData) return fail(step, 'post-too-big', 'data is too big');
         }
         let body: unknown = data;
         if (to === 'result') {

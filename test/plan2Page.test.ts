@@ -2,16 +2,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHTML } from 'linkedom';
-import { p2Probe, p2Click, p2Fill, p2Select, p2Key, p2Scroll, p2Read, p2FindImage } from '../src/lib/plan2Page.ts';
+import * as P from '../src/lib/plan2Page.ts';
 import { denySource } from '../src/lib/plan2.ts';
 
 const DENY = denySource();
+const H = ['shop.example.com'];
+const p2Probe = (c: Parameters<typeof P.p2Probe>[0], h: readonly string[] = H) => P.p2Probe(c, h);
+const p2Click = (s: Parameters<typeof P.p2Click>[0], d: string, c = false, h: readonly string[] = H) => P.p2Click(s, d, c, h);
+const p2Fill = (sel: string, v: string, sub: boolean, d: string, h: readonly string[] = H) => P.p2Fill(sel, v, sub, d, h);
+const p2Select = (sel: string, v: string, h: readonly string[] = H) => P.p2Select(sel, v, h);
+const p2Key = (k: string, sel?: string, h: readonly string[] = H) => P.p2Key(k, sel, h);
+const p2Scroll = (t: string, h: readonly string[] = H) => P.p2Scroll(t, h);
+const p2Read = (s: Parameters<typeof P.p2Read>[0], h: readonly string[] = H) => P.p2Read(s, h);
+const p2FindImage = (s: Parameters<typeof P.p2FindImage>[0], h: readonly string[] = H) => P.p2FindImage(s, h);
 
 function page(html: string, href = 'https://shop.example.com/page') {
   const w = parseHTML(`<!doctype html><html><body>${html}</body></html>`) as unknown as Record<string, any>;
   const g = globalThis as Record<string, unknown>;
   for (const k of ['document', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLElement', 'Event']) g[k] = w[k];
-  g.location = { href };
+  g.location = { href, hostname: new URL(href).hostname };
   g.KeyboardEvent = class extends (w.Event as typeof Event) { key: string; constructor(type: string, init: { key?: string; bubbles?: boolean; cancelable?: boolean } = {}) { super(type, init); this.key = init.key ?? ''; } };
   g.window = { scrollTo: (x: number, y: number) => { (g as any).__scrolled = [x, y]; } };
   const proto = (w.HTMLElement as { prototype: object }).prototype as Record<string, unknown>;
@@ -119,4 +128,31 @@ test('findImage: by alt regex, selector and src; data images come back as base64
   assert.equal(p2FindImage({ altRx: 'nothing here' }), null);
   assert.equal(p2FindImage({ altRx: '(' }) !== undefined, true);
   assert.equal(p2FindImage({ altRx: 'return', srcRx: 'zzz' }), null);
+});
+
+test('hosts: every page function does nothing on a hostname the plan does not list (frames, redirects)', () => {
+  page(`<button id="b">Download label</button><input id="i"><p>hello</p>`, 'https://evil.example.net/x');
+  assert.equal(p2Probe({ text: 'hello' }), false);
+  assert.equal(p2Click({ clickable: 'download label' }, DENY).status, 'none');
+  assert.equal(p2Fill('#i', 'x', false, DENY), 'none');
+  assert.equal(p2Select('#i', 'a'), false);
+  assert.equal(p2Key('Enter', '#i'), false);
+  assert.equal(p2Scroll('top'), false);
+  assert.equal(p2Read({ url: true }), null);
+  assert.equal(p2FindImage({ alt: 'x' }), null);
+});
+
+test('click: an icon-only control named by aria-label, title or value is denied by that name', () => {
+  page(`<button id="a" aria-label="Place your order"><svg></svg></button><input id="v" type="submit" value="Pay now"><button id="t" title="Sign out"></button>`);
+  assert.equal(p2Click({ selector: '#a' }, DENY).status, 'denied');
+  assert.equal(p2Click({ selector: '#v' }, DENY).status, 'denied');
+  assert.equal(p2Click({ selector: '#t' }, DENY).status, 'denied');
+});
+
+test('fill: a submit is refused when the form has an icon-only deny submit control, and secret fields cannot be read as values', () => {
+  const d = page(`<form><input id="t" type="text"><button type="submit" aria-label="Place order"></button></form><input id="pw" type="password" value="made-up-secret"><input id="cn" name="cvv" value="123"><a id="l" data-x="1" href="#">x</a>`);
+  assert.equal(p2Fill('#t', 'hi', true, DENY), 'denied');
+  assert.equal(p2Read({ fields: { v: { selector: '#pw', attr: 'value' } } }) && (p2Read({ fields: { v: { selector: '#pw', attr: 'value' } } }) as Record<string, string>).v, '');
+  assert.equal((p2Read({ fields: { v: { selector: '#cn', attr: 'value' } } }) as Record<string, string>).v, '');
+  assert.ok(d);
 });
