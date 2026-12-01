@@ -3,6 +3,7 @@
 // visible tab, or by the tracker's TRACK_AMAZON command, which uses one tab in
 // a minimized window that closes when done (left open on a block page). Real
 // navigation only; never fetch().
+import { captureDiag } from './diagCapture';
 import { createSyncRunner, formatRunSummary, type PageOutcome, type RunDeps } from '../lib/syncRun';
 import { saveRun, reportRun, fetchVisitPlan } from './amazonCapture';
 import type { Visit } from '../lib/syncRun';
@@ -155,6 +156,8 @@ const deps: RunDeps = {
   },
   async waitForOutcome() { return waiter ?? { kind: 'timeout' }; },
   async closeTab(tabId) {
+    // The page the run ended on, kept for a failure report (a good run never reads it).
+    await captureDiag(tabId);
     if (runWindowId !== null) await chrome.windows.remove(runWindowId);
     else await chrome.tabs.remove(tabId);
   },
