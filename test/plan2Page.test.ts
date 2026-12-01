@@ -152,7 +152,7 @@ test('click: an icon-only control named by aria-label, title or value is denied 
 test('fill: a submit is refused when the form has an icon-only deny submit control, and secret fields cannot be read as values', () => {
   const d = page(`<form><input id="t" type="text"><button type="submit" aria-label="Place order"></button></form><input id="pw" type="password" value="made-up-secret"><input id="cn" name="cvv" value="123"><a id="l" data-x="1" href="#">x</a>`);
   assert.equal(p2Fill('#t', 'hi', true, DENY), 'denied');
-  assert.equal(p2Read({ fields: { v: { selector: '#pw', attr: 'value' } } }) && (p2Read({ fields: { v: { selector: '#pw', attr: 'value' } } }) as Record<string, string>).v, '');
-  assert.equal((p2Read({ fields: { v: { selector: '#cn', attr: 'value' } } }) as Record<string, string>).v, '');
+  assert.equal((p2Read({ fields: { v: { selector: '#pw', attr: 'value' } } }) as Record<string, string | null>).v, null);
+  assert.equal((p2Read({ fields: { v: { selector: '#cn', attr: 'value' } } }) as Record<string, string | null>).v, null);
   assert.ok(d);
 });
