@@ -1,3 +1,4 @@
+import { captureDiag } from './diagCapture';
 import {
   COSTCO_APP_ID, COSTCO_SIGN_IN_MESSAGE, COSTCO_TIMEOUT_MESSAGE, isCostcoUrl, judgeDeadline, judgeTab, mapOrderDetails, noDetailsMessage,
   type CostcoOrderDetails, type CostcoOrderRow, type CostcoOutcome, type TabLook,
@@ -102,8 +103,11 @@ async function openTab(): Promise<number> {
   return tab.id;
 }
 
-function closeTab(tabId: number | undefined) {
-  if (tabId != null) chrome.tabs.remove(tabId).catch(() => {});
+async function closeTab(tabId: number | undefined) {
+  if (tabId == null) return;
+  // The page as it is now, kept for the failure report if this run ends badly (a success never reads it).
+  await captureDiag(tabId);
+  chrome.tabs.remove(tabId).catch(() => {});
 }
 
 async function inPage<T>(tabId: number, func: (...a: never[]) => T, args: unknown[] = []): Promise<T | null> {
@@ -194,7 +198,7 @@ async function syncOnce(): Promise<CostcoOutcome> {
     return { kind: 'error', message: String(e).slice(0, 200) };
   } finally {
     if (tabId != null) waiting.delete(tabId);
-    closeTab(tabId);
+    await closeTab(tabId);
   }
 }
 
@@ -248,7 +252,7 @@ async function readOnce(orderNumbers: readonly string[]): Promise<OrdersRead> {
   } catch (e) {
     return { kind: 'error', message: String(e).slice(0, 200) };
   } finally {
-    closeTab(tabId);
+    await closeTab(tabId);
   }
 }
 

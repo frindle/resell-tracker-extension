@@ -3,6 +3,8 @@
 // its own background tab, closed when the page is read (or on any failure), with a random pause between pages.
 // The text is never logged here.
 
+import { captureDiag } from './diagCapture.ts';
+
 export type CarrierName = 'fedex' | 'ups';
 export type CarrierItem = { carrier: CarrierName; trackingNumber: string };
 
@@ -116,10 +118,12 @@ async function readOne(item: CarrierItem, ready: RegExp, post: (body: Record<str
     tabId = tab.id;
     if (tabId == null) return { ok: false, reason: `${item.carrier} tab failed to open` };
     const { text, blocked } = await readWhenReady(tabId, ready, opts.waitMs, opts.pollMs);
-    if (!text) return { ok: false, reason: await timeoutReason(tabId, item, blocked) };
+    if (!text) { await captureDiag(tabId); return { ok: false, reason: await timeoutReason(tabId, item, blocked) }; }
     const r = await post({ carrier: item.carrier, trackingNumber: item.trackingNumber, url, text });
+    if (!r.ok) await captureDiag(tabId);
     return r.ok ? { ok: true } : { ok: false, reason: `${item.carrier} tracker answered ${r.status}` };
   } catch (e) {
+    await captureDiag(tabId);
     const name = e instanceof Error && e.name ? e.name : typeof e;
     return { ok: false, reason: `${item.carrier} error ${name}`.slice(0, 60) };
   } finally {
