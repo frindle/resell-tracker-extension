@@ -51,6 +51,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 1.7.0
+
+- **Return labels in the QR drop-off format.** Some Amazon returns no longer have a printed label: the page shows a QR code to scan at a store (for example Whole Foods), and `FETCH_RETURN_LABEL` failed with "label image not found". It now recognises the QR image (alt "QR Code Label", only from `trans-qrcode-images-na.s3.amazonaws.com`, PNG/JPEG/GIF, 5 MB max), prints the return page to PDF through the debugger (Chrome only, 15 MB max) and posts both as parts `qr` and `page`. Without the debugger (Firefox, or the attach fails) the QR is sent alone and the result says the page PDF was skipped. Pages with a printed label work as before; a page with neither still fails as "label image not found". Adds the QR host to `host_permissions`. Needs the tracker that accepts the `qr` and `page` parts.
+
 ### 1.6.2
 
 - **Real clicks.** The clicks the extension makes to drive a page — Walmart's "next page" while scraping orders, and "Access eGift" / "Next" / the step-plan clicks in the eGift and plan runners — are now genuine browser input events sent through the debugger (trusted, carrying a user gesture) instead of scripted `.click()` calls. A trusted click is not blocked when it has to open a new tab (the reason the eGift run needed a keep-in-tab fallback) and is not rejected by a page that ignores scripted clicks. Each click still falls back to the old scripted click when the trusted one is unavailable (Firefox, which has no debugger, or any failure), so behavior never regresses below before. No new permissions: the `debugger` permission was already present for the eGift card photos.

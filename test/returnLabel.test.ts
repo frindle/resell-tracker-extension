@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildReturnLabelBody, checkPart, findReturnTracking, hasImageMagic, imageAllowed, parseReturnLabelAnswer, parseReturnLabelPayload,
-  pickImages, roleForAlt, toBase64, validateLabelUrl, MAX_PART_BYTES,
+  pickImages, pageFormat, checkPagePdf, roleForAlt, toBase64, validateLabelUrl, MAX_PART_BYTES, MAX_PAGE_PDF_BYTES,
 } from '../src/lib/returnLabel.ts';
 
 const UUID = '11111111-2222-4333-8444-555555555555';
@@ -10,6 +10,7 @@ const RMA = 'QxTestAbcRRMA';
 const URL_OK = `https://www.amazon.com/spr/returns/label/${UUID}?rmaId=${RMA}`;
 const LABEL = 'https://www.amazon.com/documents/download/abc-123/ShipperLabel';
 const SLIP = 'https://trans-rmabarcode-images-na.s3.amazonaws.com/x/slip.gif?X-Amz-Signature=fake';
+const QR = 'https://trans-qrcode-images-na.s3.amazonaws.com/x/code.png?X-Amz-Signature=fake';
 const HAZ = 'https://transportation-hazmat-images.s3.amazonaws.com/x/haz.png?X-Amz-Signature=fake';
 
 test('accepts the exact label page url', () => {
@@ -109,4 +110,49 @@ test('tracker answers', () => {
   assert.deepEqual(parseReturnLabelAnswer(200, { ok: true, saved: false, reason: 'duplicate' }), { status: 'done', result: { saved: false, reason: 'duplicate' } });
   assert.deepEqual(parseReturnLabelAnswer(400, { error: 'bad parts' }), { status: 'failed', error: 'tracker answered 400: bad parts' });
   assert.equal(parseReturnLabelAnswer(200, null).status, 'failed');
+});
+
+test('QR image: alt, exact host, https only', () => {
+  assert.equal(roleForAlt('QR Code Label'), 'qr');
+  assert.ok(imageAllowed('qr', QR));
+  assert.ok(!imageAllowed('qr', QR.replace('https', 'http')));
+  assert.ok(!imageAllowed('qr', QR.replace('trans-qrcode-images-na', 'trans-qrcode-images-na.evil')));
+  assert.ok(!imageAllowed('qr', 'https://evil.test/trans-qrcode-images-na.s3.amazonaws.com/x.png'));
+  assert.ok(!imageAllowed('qr', 'https://trans-qrcode-images-na.s3.amazonaws.com'));
+  assert.ok(!imageAllowed('qr', HAZ));
+  assert.ok(!imageAllowed('slip', QR));
+  assert.ok(!imageAllowed('qr', 'https://www.amazon.com/qr.png'));
+});
+
+test('pickImages: the QR is picked, a QR from a wrong host is refused, thumbnails ignored', () => {
+  assert.deepEqual(pickImages([
+    { alt: 'Unable to load image', src: 'https://m.media-amazon.com/x.jpg' },
+    { alt: 'QR Code Label', src: 'https://evil.test/code.png' },
+    { alt: 'QR Code Label', src: QR },
+  ]), { qr: QR });
+  assert.deepEqual(pickImages([{ alt: 'QR Code Label', src: 'https://evil.test/code.png' }]), {});
+});
+
+test('page format: printed label keeps the label flow, QR alone is a drop-off, neither is none', () => {
+  assert.equal(pageFormat(pickImages([{ alt: 'Return Mailing Label', src: LABEL }])), 'label');
+  assert.equal(pageFormat(pickImages([{ alt: 'Return Mailing Label', src: LABEL }, { alt: 'QR Code Label', src: QR }])), 'label');
+  assert.equal(pageFormat(pickImages([{ alt: 'QR Code Label', src: QR }])), 'qr');
+  assert.equal(pageFormat(pickImages([{ alt: 'QR Code Label', src: 'https://evil.test/c.png' }])), 'none');
+  assert.equal(pageFormat({}), 'none');
+});
+
+test('page PDF check: magic and size', () => {
+  const b64 = (s: string) => btoa(s);
+  assert.equal(checkPagePdf(b64('%PDF-1.4 body body')).ok, true);
+  assert.equal(checkPagePdf(b64('<html>not a pdf</html>')).ok, false);
+  assert.equal(checkPagePdf(undefined).ok, false);
+  assert.equal(checkPagePdf('').ok, false);
+  assert.equal(checkPagePdf('%%%%%%%%%%').ok, false);
+  assert.equal(checkPagePdf('A'.repeat(Math.ceil(MAX_PAGE_PDF_BYTES / 3) * 4 + 4)).ok, false);
+});
+
+test('request body carries qr and page parts', () => {
+  const plan = { orderId: 7, rmaId: RMA, labelUrl: URL_OK };
+  const parts = [{ role: 'qr' as const, data: 'QQ==' }, { role: 'page' as const, data: 'UA==' }];
+  assert.deepEqual(buildReturnLabelBody(plan, parts), { orderId: 7, store: 'amazon', rmaId: RMA, parts });
 });

@@ -3,33 +3,40 @@
 // their bytes and posts them back. Nothing the tracker sends or the page contains is trusted: the page
 // URL, every image host and path, size and file type are checked here. Never log URLs, ids or tracking.
 
-export type PartRole = 'label' | 'slip' | 'hazmat';
+/** Images read off the page; 'qr' is the store drop-off code that replaces the printed label on some returns. */
+export type ImageRole = 'label' | 'slip' | 'hazmat' | 'qr';
+/** A part posted to the tracker: an image, or 'page' = the return page printed to PDF (QR drop-offs only). */
+export type PartRole = ImageRole | 'page';
 export type ImgRef = { alt: string; src: string };
 export type ReturnLabelPlan = { orderId: number; rmaId: string; labelUrl: string };
 export type Part = { role: PartRole; data: string };
 
 export const MAX_PARTS = 6;
 export const MAX_PART_BYTES = 5 * 1024 * 1024;
+/** The printed page. The tracker takes up to the same size (lib/amazonReturnLabel.ts). */
+export const MAX_PAGE_PDF_BYTES = 15 * 1024 * 1024;
 
 const RMA = /^[A-Za-z0-9]{6,40}$/;
 const LABEL_PATH = /^\/spr\/returns\/label\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const UPS = /\b1Z[0-9A-Z]{16}\b/;
 
-const ALT_ROLE: Record<string, PartRole> = {
+const ALT_ROLE: Record<string, ImageRole> = {
   'return mailing label': 'label',
   'return authorization slip': 'slip',
   'hazmat label': 'hazmat',
+  'qr code label': 'qr',
 };
 
 /** The one host each role's image may come from. */
-const ROLE_HOST: Record<PartRole, string> = {
+const ROLE_HOST: Record<ImageRole, string> = {
   label: 'www.amazon.com',
   slip: 'trans-rmabarcode-images-na.s3.amazonaws.com',
   hazmat: 'transportation-hazmat-images.s3.amazonaws.com',
+  qr: 'trans-qrcode-images-na.s3.amazonaws.com',
 };
 export const IMAGE_HOSTS: readonly string[] = Object.values(ROLE_HOST);
 
-export function roleForAlt(alt: string): PartRole | null {
+export function roleForAlt(alt: string): ImageRole | null {
   return ALT_ROLE[alt.replace(/\s+/g, ' ').trim().toLowerCase()] ?? null;
 }
 
@@ -58,7 +65,7 @@ export function parseReturnLabelPayload(raw: string | null): ReturnLabelPlan | {
 }
 
 /** True when src is an https url on exactly the host (and, for the label, path shape) this role allows. */
-export function imageAllowed(role: PartRole, src: string): boolean {
+export function imageAllowed(role: ImageRole, src: string): boolean {
   let u: URL;
   try { u = new URL(src); } catch { return false; }
   if (u.protocol !== 'https:' || u.hostname !== ROLE_HOST[role] || u.port || u.username || u.password) return false;
@@ -67,8 +74,8 @@ export function imageAllowed(role: PartRole, src: string): boolean {
 }
 
 /** First allowed image per role, from the page's {alt, src} pairs. */
-export function pickImages(imgs: readonly ImgRef[]): Partial<Record<PartRole, string>> {
-  const out: Partial<Record<PartRole, string>> = {};
+export function pickImages(imgs: readonly ImgRef[]): Partial<Record<ImageRole, string>> {
+  const out: Partial<Record<ImageRole, string>> = {};
   for (const i of imgs) {
     const role = roleForAlt(String(i?.alt ?? ''));
     if (!role || out[role]) continue;
@@ -76,6 +83,12 @@ export function pickImages(imgs: readonly ImgRef[]): Partial<Record<PartRole, st
     if (imageAllowed(role, src)) out[role] = src;
   }
   return out;
+}
+
+/** Which format the page is in: a printed label wins; a QR code with no label is a store drop-off. */
+export function pageFormat(found: Partial<Record<ImageRole, string>>): 'label' | 'qr' | 'none' {
+  if (found.label) return 'label';
+  return found.qr ? 'qr' : 'none';
 }
 
 /** GIF, PNG or JPEG, by magic bytes. */
@@ -90,6 +103,16 @@ export function checkPart(b: Uint8Array): { ok: true } | { ok: false; error: str
   if (b.length === 0 || b.length > MAX_PART_BYTES) return { ok: false, error: 'bad size' };
   if (!hasImageMagic(b)) return { ok: false, error: 'not an image' };
   return { ok: true };
+}
+
+/** Size and type gate for the printed page: the base64 text the debugger returns, checked before it is decoded or sent. */
+export function checkPagePdf(b64: unknown): { ok: true } | { ok: false; error: string } {
+  if (typeof b64 !== 'string' || b64.length < 8) return { ok: false, error: 'bad size' };
+  if (b64.length > Math.ceil(MAX_PAGE_PDF_BYTES / 3) * 4) return { ok: false, error: 'bad size' };
+  // The first 8 base64 characters are the first 6 bytes: enough for "%PDF-".
+  let head: string;
+  try { head = atob(b64.slice(0, 8)); } catch { return { ok: false, error: 'not a pdf' }; }
+  return head.startsWith('%PDF-') ? { ok: true } : { ok: false, error: 'not a pdf' };
 }
 
 export function toBase64(b: Uint8Array): string {
