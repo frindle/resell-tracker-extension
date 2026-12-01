@@ -5,6 +5,7 @@ import { startAmazonRun, startTrackingRun, startVisitRun, closeOrphanRunTab, not
 import { runCarrierItems, parseCarrierPayload, carrierRunActive } from './carrierRun';
 import { runEgiftOrder, egiftRunActive } from './egiftRun';
 import { runEgiftPlan } from './egiftPlan';
+import { mappedPlanFor, plan2RunActive, runPlanCommand } from './plan2Command';
 import { realClickAt } from './realClick';
 import { parseEgiftPayload } from '../lib/egiftCommand';
 import { trackCommandPlan } from '../lib/trackCommand';
@@ -934,6 +935,23 @@ async function pollAndExecuteCommands() {
       } catch (e) {
         await patchCommand(base, cmd.id, 'failed', headers, { error: String(e) });
       }
+      continue;
+    }
+    if (cmd.type === 'RUN_PLAN' || await mappedPlanFor(cmd.type, cmd.payload).catch(() => null)) {
+      // A signed generic plan (docs/step-plans.md). RUN_PLAN carries {plan, inputs}; a command type the plan file
+      // maps (`commands`) runs that plan with its payload as the inputs. Built-in runners stay the fallback for
+      // mapped types when the plan is unavailable. Left pending while another plan run is going.
+      if (plan2RunActive()) continue;
+      let name = '';
+      let inputs: unknown = {};
+      try {
+        const p = cmd.payload ? JSON.parse(cmd.payload) : {};
+        if (cmd.type === 'RUN_PLAN') { name = String(p?.plan ?? ''); inputs = p?.inputs ?? {}; }
+        else { name = (await mappedPlanFor(cmd.type, cmd.payload)) ?? ''; inputs = p; }
+      } catch { /* bad payload: reported below */ }
+      await patchCommand(base, cmd.id, 'running', headers);
+      const out = await runPlanCommand(base, headers, name, inputs, cmd.id);
+      await patchCommand(base, cmd.id, out.status, headers, out.result);
       continue;
     }
     if (cmd.type === 'FETCH_RETURN_LABEL') {

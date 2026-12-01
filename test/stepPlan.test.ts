@@ -17,7 +17,7 @@ const step = (p: P, id: string): P => {
 test('the bundled costcoEgift plan validates and is loaded', () => {
   assert.deepEqual(validatePlan(fresh()), { ok: true });
   assert.ok(BUNDLED_PLANS?.plans.costcoEgift);
-  assert.equal(BUNDLED_PLANS?.version, 1);
+  assert.equal(BUNDLED_PLANS?.version, 2);
   assert.deepEqual(PLAN_HOST_ALLOWLIST, EGIFT_HOSTS);
   assert.equal(PLAN_ENDPOINTS.egift, '/api/extension/egift');
 });

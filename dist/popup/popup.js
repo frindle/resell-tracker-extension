@@ -448,12 +448,12 @@
       for (const cat of SCRAPE_CATEGORIES) {
         const group = siteRaw[cat];
         if (!isPlainObject(group)) return fail(`site "${siteKey}": ${cat} must be an object`);
-        for (const [name, value] of Object.entries(group)) {
-          const where = `${siteKey}.${cat}.${name}`;
-          if (!NAME_RE.test(name)) return fail(`bad entry name "${where}"`);
+        for (const [name2, value] of Object.entries(group)) {
+          const where = `${siteKey}.${cat}.${name2}`;
+          if (!NAME_RE.test(name2)) return fail(`bad entry name "${where}"`);
           if (cat === "timeoutsMs") {
             if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_MS) return fail(`${where} must be an integer 0..${MAX_MS}`);
-            site.timeoutsMs[name] = value;
+            site.timeoutsMs[name2] = value;
             continue;
           }
           if (typeof value !== "string") return fail(`${where} must be a string`);
@@ -465,7 +465,7 @@
               return fail(`${where} is not a valid regex`);
             }
           }
-          site[cat][name] = value;
+          site[cat][name2] = value;
         }
       }
       sites[siteKey] = site;
@@ -498,7 +498,7 @@
   var init_plans_default = __esm({
     "src/lib/plans.default.json"() {
       plans_default_default = {
-        version: 1,
+        version: 2,
         plans: {
           costcoEgift: {
             hosts: [
@@ -700,7 +700,222 @@
                 ]
               }
             ]
+          },
+          amazonReturnLabel: {
+            format: 2,
+            minInterpreter: 2,
+            hosts: [
+              "www.amazon.com",
+              "trans-rmabarcode-images-na.s3.amazonaws.com",
+              "transportation-hazmat-images.s3.amazonaws.com",
+              "trans-qrcode-images-na.s3.amazonaws.com"
+            ],
+            inputs: {
+              orderId: {
+                type: "number",
+                min: 1,
+                max: 2147483647
+              },
+              rmaId: {
+                type: "id",
+                pattern: "^[A-Za-z0-9]{6,40}$"
+              },
+              labelUrl: {
+                type: "url",
+                path: "^/spr/returns/label/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              }
+            },
+            steps: [
+              {
+                id: "open",
+                do: "open",
+                url: "{labelUrl}"
+              },
+              {
+                id: "ready",
+                do: "wait",
+                until: {
+                  any: [
+                    {
+                      exists: 'img[alt="Return Mailing Label" i]'
+                    },
+                    {
+                      exists: 'img[alt="QR Code Label" i]'
+                    },
+                    {
+                      url: "/ap/signin|/ax/claim"
+                    }
+                  ]
+                },
+                timeoutMs: 3e4,
+                else: "label-image-not-found"
+              },
+              {
+                id: "signedOut",
+                do: "if",
+                when: {
+                  url: "/ap/signin|/ax/claim"
+                },
+                then: [
+                  {
+                    id: "signedOutFail",
+                    do: "fail",
+                    code: "signed-out"
+                  }
+                ]
+              },
+              {
+                id: "label",
+                do: "image",
+                altRx: "^\\s*return\\s+mailing\\s+label\\s*$",
+                hosts: [
+                  "www.amazon.com"
+                ],
+                formats: [
+                  "png",
+                  "jpg",
+                  "gif"
+                ],
+                maxBytes: 5242880,
+                optional: true,
+                into: "labelImg"
+              },
+              {
+                id: "format",
+                do: "if",
+                when: {
+                  var: "labelImg"
+                },
+                then: [
+                  {
+                    id: "slip",
+                    do: "image",
+                    altRx: "^\\s*return\\s+authorization\\s+slip\\s*$",
+                    hosts: [
+                      "trans-rmabarcode-images-na.s3.amazonaws.com"
+                    ],
+                    formats: [
+                      "png",
+                      "jpg",
+                      "gif"
+                    ],
+                    maxBytes: 5242880,
+                    optional: true,
+                    into: "slipImg"
+                  },
+                  {
+                    id: "hazmat",
+                    do: "image",
+                    altRx: "^\\s*hazmat\\s+label\\s*$",
+                    hosts: [
+                      "transportation-hazmat-images.s3.amazonaws.com"
+                    ],
+                    formats: [
+                      "png",
+                      "jpg",
+                      "gif"
+                    ],
+                    maxBytes: 5242880,
+                    optional: true,
+                    into: "hazmatImg"
+                  },
+                  {
+                    id: "readTrackingLabel",
+                    do: "read",
+                    fields: {
+                      tracking: {
+                        regex: "\\b(1Z[0-9A-Z]{16})\\b",
+                        group: 1
+                      }
+                    },
+                    into: "found"
+                  },
+                  {
+                    id: "postLabel",
+                    do: "post",
+                    to: "result",
+                    data: {
+                      orderId: "{orderId}",
+                      rmaId: "{rmaId}",
+                      returnTracking: "{found.tracking}"
+                    },
+                    files: [
+                      {
+                        role: "label",
+                        from: "labelImg"
+                      },
+                      {
+                        role: "slip",
+                        from: "slipImg"
+                      },
+                      {
+                        role: "hazmat",
+                        from: "hazmatImg"
+                      }
+                    ]
+                  }
+                ],
+                else: [
+                  {
+                    id: "qr",
+                    do: "image",
+                    altRx: "^\\s*qr\\s+code\\s+label\\s*$",
+                    hosts: [
+                      "trans-qrcode-images-na.s3.amazonaws.com"
+                    ],
+                    formats: [
+                      "png",
+                      "jpg",
+                      "gif"
+                    ],
+                    maxBytes: 5242880,
+                    into: "qrImg",
+                    else: "label-image-not-found"
+                  },
+                  {
+                    id: "page",
+                    do: "pdf",
+                    optional: true,
+                    into: "pagePdf"
+                  },
+                  {
+                    id: "readTrackingQr",
+                    do: "read",
+                    fields: {
+                      tracking: {
+                        regex: "\\b(1Z[0-9A-Z]{16})\\b",
+                        group: 1
+                      }
+                    },
+                    into: "foundQr"
+                  },
+                  {
+                    id: "postQr",
+                    do: "post",
+                    to: "result",
+                    data: {
+                      orderId: "{orderId}",
+                      rmaId: "{rmaId}",
+                      returnTracking: "{foundQr.tracking}"
+                    },
+                    files: [
+                      {
+                        role: "qr",
+                        from: "qrImg"
+                      },
+                      {
+                        role: "page",
+                        from: "pagePdf"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
           }
+        },
+        commands: {
+          FETCH_RETURN_LABEL: "amazonReturnLabel"
         }
       };
     }
@@ -717,15 +932,22 @@
     }
   });
 
-  // src/lib/stepPlan.ts
-  function effectiveLimits(plan) {
-    const l = plan.limits ?? {};
-    return {
-      steps: Math.min(l.steps ?? PLAN_CAPS.steps, PLAN_CAPS.steps),
-      repeat: Math.min(l.repeat ?? PLAN_CAPS.repeat, PLAN_CAPS.repeat),
-      runMs: Math.min(l.runMs ?? PLAN_CAPS.runMs, PLAN_CAPS.runMs),
-      tabs: Math.min(l.tabs ?? PLAN_CAPS.tabs, PLAN_CAPS.tabs)
-    };
+  // src/lib/plan2.ts
+  function publicHost(h) {
+    return HOST_RE.test(h) && !/^\d+$/.test(h.split(".").pop() ?? "") && !LOCAL_SUFFIX.test(h) && h !== "localhost";
+  }
+  function urlOnHosts(url, hosts, trackerHost) {
+    if (typeof url !== "string" || url.length > 4e3) return false;
+    try {
+      const u = new URL(url);
+      const h = u.hostname.toLowerCase();
+      return u.protocol === "https:" && !u.username && !u.password && !u.port && hosts.includes(h) && h !== trackerHost;
+    } catch {
+      return false;
+    }
+  }
+  function refsOf(s) {
+    return [...s.matchAll(REF_RE)].map((m) => m[1]);
   }
   function isObj(v) {
     if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
@@ -752,46 +974,553 @@
     if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) return bad(`${where} must be an integer ${min}..${max}`);
     return v;
   }
+  function bool(v, where) {
+    if (typeof v !== "boolean") return bad(`${where} must be true or false`);
+    return v;
+  }
   function code(v, where) {
-    if (typeof v !== "string" || !PLAN_FAILURE_CODES.includes(v)) bad(`${where} is not a known failure code`);
+    if (typeof v !== "string" || !CODE_RE.test(v)) bad(`${where} must be a failure code like image-not-found`);
   }
-  function cond(v, where, opts = {}) {
-    if (!isObj(v)) return bad(`${where} must be an object`);
-    onlyKeys(v, ["exists", "clickable", "label", "text", "alert", "changed", "counterAtEnd"], where);
-    const kinds = ["exists", "clickable", "label", "text", "alert", "counterAtEnd"].filter((k) => k in v);
-    if (kinds.length !== 1) bad(`${where} needs exactly one of exists, clickable, label, text, alert, counterAtEnd`);
-    if ("exists" in v) str(v.exists, `${where}.exists`);
-    if ("clickable" in v) str(v.clickable, `${where}.clickable`);
-    if ("label" in v) str(v.label, `${where}.label`);
-    if ("text" in v) rx(v.text, `${where}.text`);
-    if ("alert" in v && v.alert !== true) bad(`${where}.alert must be true`);
-    if ("counterAtEnd" in v) {
-      if (v.counterAtEnd !== true) bad(`${where}.counterAtEnd must be true`);
-      if (!opts.counter) bad(`${where}: counterAtEnd is only for stopIf`);
-    }
-    if ("changed" in v && (v.changed !== true || !("label" in v))) bad(`${where}.changed needs a label condition`);
+  function name(v, where) {
+    const s = str(v, where, 48);
+    if (!NAME_RE2.test(s)) bad(`${where} is not a valid name`);
+    return s;
   }
-  function inputValue(v, where, inputs) {
-    const s = str(v, where);
-    if (s.includes("$")) {
-      const name = /^\$([A-Za-z]+)$/.exec(s)?.[1];
-      if (!name || !VALUE_INPUTS.includes(name)) bad(`${where} may only be $link or $email, never a page read`);
-      if (!inputs.includes(name)) bad(`${where} uses input "${name}" the plan does not declare`);
+  function tpl(v, where, ctx, onlyInputs = false, max = MAX_STR) {
+    const s = str(v, where, max);
+    for (const ref of refsOf(s)) {
+      const root = ref.split(".")[0];
+      if (onlyInputs ? !ctx.inputs.has(root) : !(ctx.inputs.has(root) || ctx.vars.has(root))) bad(`${where} uses {${root}}, which is ${onlyInputs ? "not a declared input" : "not set before this step"}`);
     }
     return s;
   }
-  function step(raw, ctx, nested, inLoop) {
+  function cond(v, where, ctx, depth = 0) {
+    if (!isObj(v)) return bad(`${where} must be an object`);
+    if (depth > 4) bad(`${where} is nested too deep`);
+    onlyKeys(v, ["exists", "count", "text", "url", "clickable", "var", "any", "all", "not"], where);
+    if (Object.keys(v).length !== 1) bad(`${where} needs exactly one condition`);
+    if ("exists" in v) str(v.exists, `${where}.exists`);
+    if ("clickable" in v) str(v.clickable, `${where}.clickable`);
+    if ("text" in v) rx(v.text, `${where}.text`);
+    if ("url" in v) rx(v.url, `${where}.url`);
+    if ("count" in v) {
+      const c = v.count;
+      if (!isObj(c)) return bad(`${where}.count must be an object`);
+      onlyKeys(c, ["selector", "min", "max"], `${where}.count`);
+      str(c.selector, `${where}.count.selector`);
+      if (!("min" in c) && !("max" in c)) bad(`${where}.count needs min or max`);
+      if ("min" in c) int(c.min, `${where}.count.min`, 0, 1e5);
+      if ("max" in c) int(c.max, `${where}.count.max`, 0, 1e5);
+    }
+    if ("var" in v) {
+      const root = str(v.var, `${where}.var`, 100).split(".")[0];
+      if (!ctx.inputs.has(root) && !ctx.vars.has(root)) bad(`${where}.var names "${root}", which is not set before this step`);
+    }
+    for (const k of ["any", "all"]) {
+      if (k in v) {
+        const list = v[k];
+        if (!Array.isArray(list) || !list.length || list.length > 8) return bad(`${where}.${k} must be 1..8 conditions`);
+        for (const [i, c] of list.entries()) cond(c, `${where}.${k}[${i}]`, ctx, depth + 1);
+      }
+    }
+    if ("not" in v) cond(v.not, `${where}.not`, ctx, depth + 1);
+  }
+  function field(f, where, relative) {
+    if (!isObj(f)) return bad(`${where} must be an object`);
+    onlyKeys(f, ["selector", "attr", "regex", "group"], where);
+    if (!("selector" in f) && !("regex" in f) && !relative) bad(`${where} needs a selector or a regex`);
+    if ("selector" in f) str(f.selector, `${where}.selector`);
+    if ("attr" in f) {
+      const a = str(f.attr, `${where}.attr`, 40);
+      if (!ATTRS.includes(a) && !/^data-[a-z0-9-]{1,30}$/.test(a)) bad(`${where}.attr must be one of ${ATTRS.join(", ")} or data-*`);
+    }
+    if ("regex" in f) rx(f.regex, `${where}.regex`);
+    if ("group" in f) int(f.group, `${where}.group`, 0, 9);
+  }
+  function fieldMap(v, where, relative) {
+    if (!isObj(v) || !Object.keys(v).length || Object.keys(v).length > 16) return bad(`${where} must hold 1..16 fields`);
+    for (const [k, f] of Object.entries(v)) {
+      name(k, `${where} field name`);
+      field(f, `${where}.${k}`, relative);
+    }
+  }
+  function step(raw, ctx, depth) {
     if (!isObj(raw)) return bad("a step must be an object");
-    if (++ctx.count > PLAN_CAPS.steps) bad(`more than ${PLAN_CAPS.steps} steps`);
+    if (++ctx.count > PLAN2_CAPS.steps) bad(`more than ${PLAN2_CAPS.steps} steps`);
     const id = str(raw.id, "step id", 48);
     if (!ID_RE.test(id)) bad(`bad step id "${id}"`);
     if (ctx.ids.has(id)) bad(`duplicate step id "${id}"`);
     ctx.ids.add(id);
     const w = `step "${id}"`;
     const d = raw.do;
+    if (typeof d !== "string" || !STEP_NAMES.includes(d)) return bad(`${w}: unknown step "${String(d).slice(0, 40)}"`);
+    ctx.used.add(d);
+    const into = (k = "into") => {
+      ctx.vars.add(name(raw[k], `${w}.${k}`));
+    };
+    const elseCode = () => {
+      if ("else" in raw) code(raw.else, `${w}.else`);
+    };
+    const optional = () => {
+      if ("optional" in raw) bool(raw.optional, `${w}.optional`);
+    };
+    switch (d) {
+      case "open":
+        onlyKeys(raw, ["id", "do", "url"], w);
+        urlTpl(raw.url, `${w}.url`, ctx);
+        return;
+      case "navigate":
+        onlyKeys(raw, ["id", "do", "url"], w);
+        urlTpl(raw.url, `${w}.url`, ctx);
+        return;
+      case "wait":
+        onlyKeys(raw, ["id", "do", "until", "timeoutMs", "pollMs", "else"], w);
+        cond(raw.until, `${w}.until`, ctx);
+        if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 100, 3e5);
+        if ("pollMs" in raw) int(raw.pollMs, `${w}.pollMs`, 100, 3e4);
+        elseCode();
+        return;
+      case "click":
+        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "allFrames", "delayMs", "optional", "else"], w);
+        if (!("selector" in raw || "clickable" in raw || "orText" in raw)) bad(`${w} needs selector, clickable or orText`);
+        if ("selector" in raw) str(raw.selector, `${w}.selector`);
+        if ("clickable" in raw) str(raw.clickable, `${w}.clickable`);
+        if ("orText" in raw) rx(raw.orText, `${w}.orText`);
+        if ("allFrames" in raw) bool(raw.allFrames, `${w}.allFrames`);
+        if ("delayMs" in raw) int(raw.delayMs, `${w}.delayMs`, 0, 6e4);
+        optional();
+        elseCode();
+        return;
+      case "fill":
+        onlyKeys(raw, ["id", "do", "selector", "value", "submit", "delayMs", "else"], w);
+        str(raw.selector, `${w}.selector`);
+        tpl(raw.value, `${w}.value`, ctx, true);
+        if ("submit" in raw) bool(raw.submit, `${w}.submit`);
+        if ("delayMs" in raw) int(raw.delayMs, `${w}.delayMs`, 0, 6e4);
+        elseCode();
+        return;
+      case "select":
+        onlyKeys(raw, ["id", "do", "selector", "value", "else"], w);
+        str(raw.selector, `${w}.selector`);
+        tpl(raw.value, `${w}.value`, ctx, true);
+        elseCode();
+        return;
+      case "key":
+        onlyKeys(raw, ["id", "do", "key", "selector", "else"], w);
+        if (!KEYS.includes(raw.key)) bad(`${w}.key must be one of ${KEYS.join(", ")}`);
+        if ("selector" in raw) str(raw.selector, `${w}.selector`);
+        elseCode();
+        return;
+      case "scroll":
+        onlyKeys(raw, ["id", "do", "to"], w);
+        if (raw.to !== "top" && raw.to !== "bottom") str(raw.to, `${w}.to`);
+        return;
+      case "read": {
+        onlyKeys(raw, ["id", "do", "into", "fields", "list", "url", "allFrames", "required", "else"], w);
+        const kinds = ["fields", "list", "url"].filter((k) => k in raw);
+        if (kinds.length !== 1) bad(`${w} needs exactly one of fields, list, url`);
+        if ("fields" in raw) fieldMap(raw.fields, `${w}.fields`, false);
+        if ("list" in raw) {
+          const l = raw.list;
+          if (!isObj(l)) return bad(`${w}.list must be an object`);
+          onlyKeys(l, ["selector", "max", "fields"], `${w}.list`);
+          str(l.selector, `${w}.list.selector`);
+          int(l.max, `${w}.list.max`, 1, PLAN2_CAPS.each);
+          fieldMap(l.fields, `${w}.list.fields`, true);
+        }
+        if ("url" in raw && raw.url !== true) bad(`${w}.url must be true`);
+        if ("allFrames" in raw) bool(raw.allFrames, `${w}.allFrames`);
+        if ("required" in raw) bool(raw.required, `${w}.required`);
+        elseCode();
+        into();
+        return;
+      }
+      case "image": {
+        onlyKeys(raw, ["id", "do", "selector", "alt", "altRx", "srcRx", "hosts", "formats", "maxBytes", "optional", "into", "else"], w);
+        if (!("selector" in raw || "alt" in raw || "altRx" in raw)) bad(`${w} needs selector, alt or altRx`);
+        if ("selector" in raw) str(raw.selector, `${w}.selector`);
+        if ("alt" in raw) str(raw.alt, `${w}.alt`, 200);
+        if ("altRx" in raw) rx(raw.altRx, `${w}.altRx`);
+        if ("srcRx" in raw) rx(raw.srcRx, `${w}.srcRx`);
+        if ("hosts" in raw) hostSubset(raw.hosts, `${w}.hosts`, ctx);
+        formats(raw, w);
+        if ("maxBytes" in raw) int(raw.maxBytes, `${w}.maxBytes`, 1, PLAN2_CAPS.fileBytes);
+        optional();
+        elseCode();
+        into();
+        return;
+      }
+      case "pdf":
+        onlyKeys(raw, ["id", "do", "into", "optional", "maxBytes"], w);
+        if ("maxBytes" in raw) int(raw.maxBytes, `${w}.maxBytes`, 1, PLAN2_CAPS.fileBytes);
+        optional();
+        into();
+        return;
+      case "fetch": {
+        onlyKeys(raw, ["id", "do", "url", "method", "body", "headers", "as", "pick", "into", "else"], w);
+        urlTpl(raw.url, `${w}.url`, ctx);
+        if ("method" in raw && raw.method !== "GET" && raw.method !== "POST") bad(`${w}.method must be GET or POST`);
+        if ("body" in raw) {
+          if (raw.method !== "POST") bad(`${w}.body needs method POST`);
+          jsonTpl(raw.body, `${w}.body`, ctx, 0);
+        }
+        if ("headers" in raw) {
+          if (!isObj(raw.headers) || Object.keys(raw.headers).length > 4) bad(`${w}.headers must be an object of up to 4`);
+          for (const [k, v] of Object.entries(raw.headers)) {
+            if (!["accept", "content-type", "x-requested-with"].includes(k.toLowerCase())) bad(`${w}.headers: "${k}" is not allowed (cookies and auth come from the session)`);
+            str(v, `${w}.headers.${k}`, 200);
+          }
+        }
+        if ("as" in raw && raw.as !== "json" && raw.as !== "text") bad(`${w}.as must be json or text`);
+        if ("pick" in raw) {
+          if (!isObj(raw.pick) || !Object.keys(raw.pick).length || Object.keys(raw.pick).length > 16) bad(`${w}.pick must hold 1..16 paths`);
+          if (raw.as === "text") bad(`${w}.pick needs as json`);
+          for (const [k, p] of Object.entries(raw.pick)) {
+            name(k, `${w}.pick name`);
+            str(p, `${w}.pick.${k}`, 200);
+          }
+        }
+        elseCode();
+        into();
+        return;
+      }
+      case "download":
+        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "hosts", "formats", "maxBytes", "timeoutMs", "optional", "into", "else"], w);
+        if (!("selector" in raw || "clickable" in raw || "orText" in raw)) bad(`${w} needs selector, clickable or orText`);
+        if ("selector" in raw) str(raw.selector, `${w}.selector`);
+        if ("clickable" in raw) str(raw.clickable, `${w}.clickable`);
+        if ("orText" in raw) rx(raw.orText, `${w}.orText`);
+        if ("hosts" in raw) hostSubset(raw.hosts, `${w}.hosts`, ctx);
+        formats(raw, w);
+        if ("maxBytes" in raw) int(raw.maxBytes, `${w}.maxBytes`, 1, PLAN2_CAPS.fileBytes);
+        if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 1e3, 12e4);
+        optional();
+        elseCode();
+        into();
+        return;
+      case "set": {
+        onlyKeys(raw, ["id", "do", "into", "value"], w);
+        const v = raw.value;
+        if (typeof v === "string") tpl(v, `${w}.value`, ctx);
+        else if (typeof v !== "number" && typeof v !== "boolean") bad(`${w}.value must be text, a number or true/false`);
+        into();
+        return;
+      }
+      case "if": {
+        onlyKeys(raw, ["id", "do", "when", "then", "else"], w);
+        if (depth.loop >= 4) bad(`${w}: if is nested too deep`);
+        cond(raw.when, `${w}.when`, ctx);
+        block(raw.then, `${w}.then`, ctx, { each: depth.each, loop: depth.loop + 1 });
+        if ("else" in raw) block(raw.else, `${w}.else`, ctx, { each: depth.each, loop: depth.loop + 1 });
+        return;
+      }
+      case "each": {
+        onlyKeys(raw, ["id", "do", "in", "as", "max", "steps"], w);
+        if (depth.each >= 2) bad(`${w}: each nests at most twice`);
+        const src = str(raw.in, `${w}.in`, 100);
+        if (!ctx.vars.has(src.split(".")[0]) && !ctx.inputs.has(src.split(".")[0])) bad(`${w}.in names "${src}", which is not set before this step`);
+        int(raw.max, `${w}.max`, 1, PLAN2_CAPS.each);
+        const as = name(raw.as, `${w}.as`);
+        ctx.vars.add(as);
+        block(raw.steps, `${w}.steps`, ctx, { each: depth.each + 1, loop: depth.loop + 1 });
+        return;
+      }
+      case "break":
+        onlyKeys(raw, ["id", "do"], w);
+        if (depth.each < 1) bad(`${w}: break only inside each`);
+        return;
+      case "stop":
+        onlyKeys(raw, ["id", "do"], w);
+        return;
+      case "post": {
+        onlyKeys(raw, ["id", "do", "to", "data", "files", "else"], w);
+        const to = str(raw.to, `${w}.to`, 48);
+        if (!Object.prototype.hasOwnProperty.call(PLAN2_ENDPOINTS, to)) bad(`${w}.to "${to}" is not a known endpoint`);
+        if ("data" in raw) jsonTpl(raw.data, `${w}.data`, ctx, 0);
+        if ("files" in raw) {
+          if (to !== "result") bad(`${w}.files only go to result`);
+          if (!Array.isArray(raw.files) || !raw.files.length || raw.files.length > PLAN2_CAPS.files) bad(`${w}.files must be 1..${PLAN2_CAPS.files}`);
+          const roles = /* @__PURE__ */ new Set();
+          for (const [i, f] of raw.files.entries()) {
+            if (!isObj(f)) return bad(`${w}.files[${i}] must be an object`);
+            onlyKeys(f, ["role", "from"], `${w}.files[${i}]`);
+            const role = name(f.role, `${w}.files[${i}].role`);
+            if (roles.has(role)) bad(`${w}.files: duplicate role "${role}"`);
+            roles.add(role);
+            const from = str(f.from, `${w}.files[${i}].from`, 48);
+            if (!ctx.vars.has(from)) bad(`${w}.files[${i}].from names "${from}", which is not set before this step`);
+          }
+        }
+        elseCode();
+        return;
+      }
+      case "fail":
+        onlyKeys(raw, ["id", "do", "code"], w);
+        code(raw.code, `${w}.code`);
+        return;
+    }
+  }
+  function formats(raw, w) {
+    if (!("formats" in raw)) return;
+    if (!Array.isArray(raw.formats) || !raw.formats.length || raw.formats.some((f) => !FORMATS.includes(f))) bad(`${w}.formats must list ${FORMATS.join(", ")}`);
+  }
+  function hostSubset(v, where, ctx) {
+    if (!Array.isArray(v) || !v.length || v.some((h) => typeof h !== "string" || !ctx.hosts.includes(h.toLowerCase()))) bad(`${where} must be hosts the plan lists (a step can only narrow them)`);
+  }
+  function urlTpl(v, where, ctx) {
+    const s = tpl(v, where, ctx, false, 4e3);
+    if (!s.startsWith("https://") && !s.startsWith("{")) bad(`${where} must be https or start with an input`);
+    if (!s.includes("{")) {
+      if (!urlOnHosts(s, ctx.hosts)) bad(`${where} must be an https URL on a plan host`);
+    } else if (s.startsWith("https://")) {
+      let host = "";
+      try {
+        host = new URL(s.replace(REF_RE, "x")).hostname.toLowerCase();
+      } catch {
+        bad(`${where} is not a valid URL`);
+      }
+      if (!ctx.hosts.includes(host)) bad(`${where} must be on a plan host, and the host cannot come from a variable`);
+    }
+  }
+  function jsonTpl(v, where, ctx, depth) {
+    if (depth > 3) bad(`${where} is nested too deep`);
+    if (typeof v === "string") {
+      tpl(v, where, ctx, false, 4e3);
+      return;
+    }
+    if (typeof v === "number" || typeof v === "boolean" || v === null) return;
+    if (Array.isArray(v)) {
+      if (v.length > 50) bad(`${where} has too many entries`);
+      v.forEach((x, i) => jsonTpl(x, `${where}[${i}]`, ctx, depth + 1));
+      return;
+    }
+    if (!isObj(v) || Object.keys(v).length > 40) return bad(`${where} must be a small object`);
+    for (const [k, x] of Object.entries(v)) {
+      if (k.length > 60) bad(`${where}: key too long`);
+      jsonTpl(x, `${where}.${k}`, ctx, depth + 1);
+    }
+  }
+  function block(v, where, ctx, depth) {
+    if (!Array.isArray(v) || !v.length) return bad(`${where} must be a non-empty list of steps`);
+    for (const s of v) step(s, ctx, depth);
+  }
+  function input(v, where) {
+    if (!isObj(v)) return bad(`${where} must be an object`);
+    switch (v.type) {
+      case "url":
+        onlyKeys(v, ["type", "path", "optional"], where);
+        if ("path" in v) rx(v.path, `${where}.path`);
+        break;
+      case "id":
+        onlyKeys(v, ["type", "pattern", "optional"], where);
+        rx(v.pattern, `${where}.pattern`);
+        break;
+      case "text":
+        onlyKeys(v, ["type", "max", "optional"], where);
+        int(v.max, `${where}.max`, 1, 5e3);
+        break;
+      case "number":
+        onlyKeys(v, ["type", "min", "max", "optional"], where);
+        for (const k of ["min", "max"]) if (k in v && (typeof v[k] !== "number" || !Number.isFinite(v[k]))) bad(`${where}.${k} must be a number`);
+        break;
+      default:
+        return bad(`${where}.type must be url, id, text or number`);
+    }
+    if ("optional" in v) bool(v.optional, `${where}.optional`);
+    return v;
+  }
+  function unavailableReason(raw) {
+    if (!isObj(raw)) return null;
+    if (typeof raw.minInterpreter === "number" && raw.minInterpreter > INTERPRETER_VERSION) return `needs interpreter ${raw.minInterpreter}`;
+    if (Array.isArray(raw.needs)) {
+      const known = [...STEP_NAMES, ...CAPABILITIES];
+      const missing = raw.needs.filter((n) => typeof n === "string" && !known.includes(n)).slice(0, 3);
+      if (missing.length) return `needs ${missing.join(", ")}`;
+    }
+    return null;
+  }
+  function checkPlan2(raw) {
+    if (!isObj(raw)) return bad("plan must be an object");
+    onlyKeys(raw, ["format", "hosts", "inputs", "needs", "minInterpreter", "deny", "limits", "steps"], "plan");
+    if (raw.format !== 2) bad("format must be 2");
+    if (!Array.isArray(raw.hosts) || !raw.hosts.length || raw.hosts.length > 8) bad("hosts must be 1..8 hostnames");
+    const hosts = raw.hosts.map((h) => str(h, "host", 253).toLowerCase());
+    for (const h of hosts) if (!publicHost(h)) bad(`host "${h}" is not a public hostname`);
+    if (!isObj(raw.inputs) || Object.keys(raw.inputs).length > 12) bad("inputs must be an object of up to 12");
+    const inputs = /* @__PURE__ */ new Set();
+    for (const [k, spec] of Object.entries(raw.inputs)) {
+      name(k, "input name");
+      input(spec, `inputs.${k}`);
+      inputs.add(k);
+    }
+    if ("minInterpreter" in raw) int(raw.minInterpreter, "minInterpreter", 1, 1e3);
+    if ("needs" in raw) {
+      if (!Array.isArray(raw.needs) || raw.needs.length > 20) bad("needs must be a list of up to 20");
+      for (const n of raw.needs) str(n, "needs entry", 40);
+    }
+    if ("deny" in raw) {
+      if (!Array.isArray(raw.deny) || raw.deny.length > 40) bad("deny must be a list of up to 40 words");
+      for (const x of raw.deny) str(x, "deny word", 40);
+    }
+    if ("limits" in raw) {
+      const l = raw.limits;
+      if (!isObj(l)) return bad("limits must be an object");
+      onlyKeys(l, ["steps", "runMs", "tabs"], "limits");
+      for (const k of ["steps", "runMs", "tabs"]) if (k in l) int(l[k], `limits.${k}`, 1, PLAN2_CAPS[k]);
+    }
+    if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
+    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0 };
+    for (const s of raw.steps) step(s, ctx, { each: 0, loop: 0 });
+    const needs = new Set(raw.needs ?? []);
+    void needs;
+  }
+  function validatePlan2(raw) {
+    try {
+      checkPlan2(raw);
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof Bad) return { ok: false, reason: e.message };
+      return { ok: false, reason: "plan could not be checked" };
+    }
+  }
+  var import_browser_polyfill_min6, INTERPRETER_VERSION, STEP_NAMES, CAPABILITIES, PLAN2_CAPS, DEFAULT_IMAGE_BYTES, PLAN2_ENDPOINTS, HOST_RE, LOCAL_SUFFIX, REF_RE, Bad, bad, MAX_STR, MAX_RX, ID_RE, NAME_RE2, CODE_RE, ATTRS, KEYS, FORMATS;
+  var init_plan2 = __esm({
+    "src/lib/plan2.ts"() {
+      "use strict";
+      import_browser_polyfill_min6 = __toESM(require_browser_polyfill_min(), 1);
+      INTERPRETER_VERSION = 2;
+      STEP_NAMES = [
+        "open",
+        "navigate",
+        "wait",
+        "click",
+        "fill",
+        "select",
+        "key",
+        "scroll",
+        "read",
+        "image",
+        "pdf",
+        "fetch",
+        "download",
+        "set",
+        "if",
+        "each",
+        "break",
+        "stop",
+        "post",
+        "fail"
+      ];
+      CAPABILITIES = ["debugger", "downloads", "allFrames"];
+      PLAN2_CAPS = {
+        steps: 800,
+        each: 200,
+        runMs: 12e5,
+        tabs: 4,
+        files: 8,
+        /** One image or download. */
+        fileBytes: 15 * 1024 * 1024,
+        /** A fetch step's response text. */
+        fetchBytes: 4 * 1024 * 1024,
+        /** All files in one result post. */
+        postBytes: 24 * 1024 * 1024
+      };
+      DEFAULT_IMAGE_BYTES = 5 * 1024 * 1024;
+      PLAN2_ENDPOINTS = { result: "/api/extension/plan-result", egift: "/api/extension/egift" };
+      HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+      LOCAL_SUFFIX = /\.(local|localhost|internal|lan|home|home\.arpa|corp|intranet)$/;
+      REF_RE = /\{([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\}/g;
+      Bad = class extends Error {
+      };
+      bad = (m) => {
+        throw new Bad(m);
+      };
+      MAX_STR = 2e3;
+      MAX_RX = 500;
+      ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
+      NAME_RE2 = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
+      CODE_RE = /^[a-z][a-z0-9-]{1,40}$/;
+      ATTRS = ["text", "href", "src", "value", "alt", "title", "aria-label"];
+      KEYS = ["Enter", "Tab", "Escape", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "PageDown", "PageUp", "Home", "End", "Space"];
+      FORMATS = ["png", "jpg", "gif", "webp", "pdf"];
+    }
+  });
+
+  // src/lib/stepPlan.ts
+  function effectiveLimits(plan) {
+    const l = plan.limits ?? {};
+    return {
+      steps: Math.min(l.steps ?? PLAN_CAPS.steps, PLAN_CAPS.steps),
+      repeat: Math.min(l.repeat ?? PLAN_CAPS.repeat, PLAN_CAPS.repeat),
+      runMs: Math.min(l.runMs ?? PLAN_CAPS.runMs, PLAN_CAPS.runMs),
+      tabs: Math.min(l.tabs ?? PLAN_CAPS.tabs, PLAN_CAPS.tabs)
+    };
+  }
+  function isObj2(v) {
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+    const p = Object.getPrototypeOf(v);
+    return p === Object.prototype || p === null;
+  }
+  function onlyKeys2(o, allowed, where) {
+    for (const k of Object.keys(o)) if (!allowed.includes(k)) bad2(`${where}: unknown key "${k}"`);
+  }
+  function str2(v, where, max = MAX_STR2) {
+    if (typeof v !== "string" || !v || v.length > max) return bad2(`${where} must be a non-empty string up to ${max} characters`);
+    return v;
+  }
+  function rx2(v, where) {
+    const s = str2(v, where, MAX_RX2);
+    try {
+      new RegExp(s, "i");
+    } catch {
+      bad2(`${where} is not a valid regex`);
+    }
+    return s;
+  }
+  function int2(v, where, min, max) {
+    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) return bad2(`${where} must be an integer ${min}..${max}`);
+    return v;
+  }
+  function code2(v, where) {
+    if (typeof v !== "string" || !PLAN_FAILURE_CODES.includes(v)) bad2(`${where} is not a known failure code`);
+  }
+  function cond2(v, where, opts = {}) {
+    if (!isObj2(v)) return bad2(`${where} must be an object`);
+    onlyKeys2(v, ["exists", "clickable", "label", "text", "alert", "changed", "counterAtEnd"], where);
+    const kinds = ["exists", "clickable", "label", "text", "alert", "counterAtEnd"].filter((k) => k in v);
+    if (kinds.length !== 1) bad2(`${where} needs exactly one of exists, clickable, label, text, alert, counterAtEnd`);
+    if ("exists" in v) str2(v.exists, `${where}.exists`);
+    if ("clickable" in v) str2(v.clickable, `${where}.clickable`);
+    if ("label" in v) str2(v.label, `${where}.label`);
+    if ("text" in v) rx2(v.text, `${where}.text`);
+    if ("alert" in v && v.alert !== true) bad2(`${where}.alert must be true`);
+    if ("counterAtEnd" in v) {
+      if (v.counterAtEnd !== true) bad2(`${where}.counterAtEnd must be true`);
+      if (!opts.counter) bad2(`${where}: counterAtEnd is only for stopIf`);
+    }
+    if ("changed" in v && (v.changed !== true || !("label" in v))) bad2(`${where}.changed needs a label condition`);
+  }
+  function inputValue(v, where, inputs) {
+    const s = str2(v, where);
+    if (s.includes("$")) {
+      const name2 = /^\$([A-Za-z]+)$/.exec(s)?.[1];
+      if (!name2 || !VALUE_INPUTS.includes(name2)) bad2(`${where} may only be $link or $email, never a page read`);
+      if (!inputs.includes(name2)) bad2(`${where} uses input "${name2}" the plan does not declare`);
+    }
+    return s;
+  }
+  function step2(raw, ctx, nested, inLoop) {
+    if (!isObj2(raw)) return bad2("a step must be an object");
+    if (++ctx.count > PLAN_CAPS.steps) bad2(`more than ${PLAN_CAPS.steps} steps`);
+    const id = str2(raw.id, "step id", 48);
+    if (!ID_RE2.test(id)) bad2(`bad step id "${id}"`);
+    if (ctx.ids.has(id)) bad2(`duplicate step id "${id}"`);
+    ctx.ids.add(id);
+    const w = `step "${id}"`;
+    const d = raw.do;
     switch (d) {
       case "open": {
-        onlyKeys(raw, ["id", "do", "url"], w);
+        onlyKeys2(raw, ["id", "do", "url"], w);
         const url = inputValue(raw.url, `${w}.url`, ctx.inputs);
         if (!url.startsWith("$")) {
           let u = null;
@@ -799,231 +1528,256 @@
             u = new URL(url);
           } catch {
           }
-          if (!u || u.protocol !== "https:" || !ctx.hosts.includes(u.hostname.toLowerCase())) bad(`${w}.url must be $link or an https URL on a plan host`);
+          if (!u || u.protocol !== "https:" || !ctx.hosts.includes(u.hostname.toLowerCase())) bad2(`${w}.url must be $link or an https URL on a plan host`);
         }
         return;
       }
       case "wait": {
-        onlyKeys(raw, ["id", "do", "any", "until", "timeout", "timeoutFirst", "timeoutAlt", "alert", "timeoutMs"], w);
-        if ("any" in raw === "until" in raw) bad(`${w} needs exactly one of any, until`);
+        onlyKeys2(raw, ["id", "do", "any", "until", "timeout", "timeoutFirst", "timeoutAlt", "alert", "timeoutMs"], w);
+        if ("any" in raw === "until" in raw) bad2(`${w} needs exactly one of any, until`);
         if ("any" in raw) {
-          if (nested) bad(`${w}: any/go only at the top level`);
-          if (!Array.isArray(raw.any) || !raw.any.length || raw.any.length > 12) bad(`${w}.any must be 1..12 entries`);
+          if (nested) bad2(`${w}: any/go only at the top level`);
+          if (!Array.isArray(raw.any) || !raw.any.length || raw.any.length > 12) bad2(`${w}.any must be 1..12 entries`);
           for (const [i, a] of raw.any.entries()) {
-            if (!isObj(a)) return bad(`${w}.any[${i}] must be an object`);
-            onlyKeys(a, ["when", "go", "opened"], `${w}.any[${i}]`);
-            cond(a.when, `${w}.any[${i}].when`);
-            str(a.go, `${w}.any[${i}].go`, 48);
-            if ("opened" in a && !OPENED.includes(a.opened)) bad(`${w}.any[${i}].opened is not known`);
+            if (!isObj2(a)) return bad2(`${w}.any[${i}] must be an object`);
+            onlyKeys2(a, ["when", "go", "opened"], `${w}.any[${i}]`);
+            cond2(a.when, `${w}.any[${i}].when`);
+            str2(a.go, `${w}.any[${i}].go`, 48);
+            if ("opened" in a && !OPENED.includes(a.opened)) bad2(`${w}.any[${i}].opened is not known`);
           }
-        } else cond(raw.until, `${w}.until`);
-        code(raw.timeout, `${w}.timeout`);
-        if ("timeoutFirst" in raw) code(raw.timeoutFirst, `${w}.timeoutFirst`);
-        if ("alert" in raw) code(raw.alert, `${w}.alert`);
+        } else cond2(raw.until, `${w}.until`);
+        code2(raw.timeout, `${w}.timeout`);
+        if ("timeoutFirst" in raw) code2(raw.timeoutFirst, `${w}.timeoutFirst`);
+        if ("alert" in raw) code2(raw.alert, `${w}.alert`);
         if ("timeoutAlt" in raw) {
           const a = raw.timeoutAlt;
-          if (!isObj(a)) return bad(`${w}.timeoutAlt must be an object`);
-          onlyKeys(a, ["when", "code"], `${w}.timeoutAlt`);
-          cond(a.when, `${w}.timeoutAlt.when`);
-          code(a.code, `${w}.timeoutAlt.code`);
+          if (!isObj2(a)) return bad2(`${w}.timeoutAlt must be an object`);
+          onlyKeys2(a, ["when", "code"], `${w}.timeoutAlt`);
+          cond2(a.when, `${w}.timeoutAlt.when`);
+          code2(a.code, `${w}.timeoutAlt.code`);
         }
-        if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 1, MAX_MS2);
+        if ("timeoutMs" in raw) int2(raw.timeoutMs, `${w}.timeoutMs`, 1, MAX_MS2);
         return;
       }
       case "click": {
-        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "follow", "landed", "retryKeepInTab", "delayMs", "else"], w);
-        if (!("selector" in raw || "clickable" in raw || "orText" in raw)) bad(`${w} needs selector, clickable or orText`);
-        if ("selector" in raw) str(raw.selector, `${w}.selector`);
-        if ("clickable" in raw) str(raw.clickable, `${w}.clickable`);
-        if ("orText" in raw) rx(raw.orText, `${w}.orText`);
+        onlyKeys2(raw, ["id", "do", "selector", "clickable", "orText", "follow", "landed", "retryKeepInTab", "delayMs", "else"], w);
+        if (!("selector" in raw || "clickable" in raw || "orText" in raw)) bad2(`${w} needs selector, clickable or orText`);
+        if ("selector" in raw) str2(raw.selector, `${w}.selector`);
+        if ("clickable" in raw) str2(raw.clickable, `${w}.clickable`);
+        if ("orText" in raw) rx2(raw.orText, `${w}.orText`);
         if ("follow" in raw) {
-          if (raw.follow !== "new-tab-or-same") bad(`${w}.follow must be "new-tab-or-same"`);
-          if (nested) bad(`${w}: follow only at the top level`);
-          if (!("landed" in raw)) bad(`${w}.follow needs a landed condition`);
-          cond(raw.landed, `${w}.landed`);
+          if (raw.follow !== "new-tab-or-same") bad2(`${w}.follow must be "new-tab-or-same"`);
+          if (nested) bad2(`${w}: follow only at the top level`);
+          if (!("landed" in raw)) bad2(`${w}.follow needs a landed condition`);
+          cond2(raw.landed, `${w}.landed`);
           const l = raw.landed;
-          if ("changed" in l) bad(`${w}.landed cannot use changed`);
-        } else if ("landed" in raw || "retryKeepInTab" in raw) bad(`${w}: landed and retryKeepInTab need follow`);
-        if ("retryKeepInTab" in raw && typeof raw.retryKeepInTab !== "boolean") bad(`${w}.retryKeepInTab must be a boolean`);
-        if ("delayMs" in raw) int(raw.delayMs, `${w}.delayMs`, 0, MAX_MS2);
-        if ("else" in raw) code(raw.else, `${w}.else`);
+          if ("changed" in l) bad2(`${w}.landed cannot use changed`);
+        } else if ("landed" in raw || "retryKeepInTab" in raw) bad2(`${w}: landed and retryKeepInTab need follow`);
+        if ("retryKeepInTab" in raw && typeof raw.retryKeepInTab !== "boolean") bad2(`${w}.retryKeepInTab must be a boolean`);
+        if ("delayMs" in raw) int2(raw.delayMs, `${w}.delayMs`, 0, MAX_MS2);
+        if ("else" in raw) code2(raw.else, `${w}.else`);
         return;
       }
       case "fill": {
-        onlyKeys(raw, ["id", "do", "selector", "value", "submit", "submitButton", "buttons", "submitText", "delayMs", "else"], w);
-        str(raw.selector, `${w}.selector`);
-        if (!str(raw.value, `${w}.value`).startsWith("$")) bad(`${w}.value must be $link or $email`);
+        onlyKeys2(raw, ["id", "do", "selector", "value", "submit", "submitButton", "buttons", "submitText", "delayMs", "else"], w);
+        str2(raw.selector, `${w}.selector`);
+        if (!str2(raw.value, `${w}.value`).startsWith("$")) bad2(`${w}.value must be $link or $email`);
         inputValue(raw.value, `${w}.value`, ctx.inputs);
-        if ("submit" in raw && typeof raw.submit !== "boolean") bad(`${w}.submit must be a boolean`);
-        if ("submitButton" in raw) str(raw.submitButton, `${w}.submitButton`);
-        if ("buttons" in raw) str(raw.buttons, `${w}.buttons`);
-        if ("submitText" in raw) rx(raw.submitText, `${w}.submitText`);
-        if ("delayMs" in raw) int(raw.delayMs, `${w}.delayMs`, 0, MAX_MS2);
-        if ("else" in raw) code(raw.else, `${w}.else`);
+        if ("submit" in raw && typeof raw.submit !== "boolean") bad2(`${w}.submit must be a boolean`);
+        if ("submitButton" in raw) str2(raw.submitButton, `${w}.submitButton`);
+        if ("buttons" in raw) str2(raw.buttons, `${w}.buttons`);
+        if ("submitText" in raw) rx2(raw.submitText, `${w}.submitText`);
+        if ("delayMs" in raw) int2(raw.delayMs, `${w}.delayMs`, 0, MAX_MS2);
+        if ("else" in raw) code2(raw.else, `${w}.else`);
         return;
       }
       case "read": {
-        onlyKeys(raw, ["id", "do", "into", "all", "fields", "secret", "parse"], w);
-        const into = str(raw.into, `${w}.into`, 48);
-        if (!ID_RE.test(into)) bad(`${w}.into is not a valid name`);
-        if ("all" in raw === "fields" in raw) bad(`${w} needs exactly one of all, fields`);
-        if ("all" in raw) str(raw.all, `${w}.all`);
+        onlyKeys2(raw, ["id", "do", "into", "all", "fields", "secret", "parse"], w);
+        const into = str2(raw.into, `${w}.into`, 48);
+        if (!ID_RE2.test(into)) bad2(`${w}.into is not a valid name`);
+        if ("all" in raw === "fields" in raw) bad2(`${w} needs exactly one of all, fields`);
+        if ("all" in raw) str2(raw.all, `${w}.all`);
         const names = [];
         if ("fields" in raw) {
-          if (!isObj(raw.fields) || !Object.keys(raw.fields).length || Object.keys(raw.fields).length > 12) bad(`${w}.fields must hold 1..12 entries`);
+          if (!isObj2(raw.fields) || !Object.keys(raw.fields).length || Object.keys(raw.fields).length > 12) bad2(`${w}.fields must hold 1..12 entries`);
           for (const [k, f] of Object.entries(raw.fields)) {
-            if (!ID_RE.test(k)) bad(`${w}.fields: bad name "${k}"`);
-            if (!isObj(f)) return bad(`${w}.fields.${k} must be an object`);
-            onlyKeys(f, ["label", "selector", "regex"], `${w}.fields.${k}`);
-            if (Object.keys(f).length !== 1) bad(`${w}.fields.${k} needs exactly one of label, selector, regex`);
-            if ("label" in f) str(f.label, `${w}.fields.${k}.label`);
-            if ("selector" in f) str(f.selector, `${w}.fields.${k}.selector`);
-            if ("regex" in f) rx(f.regex, `${w}.fields.${k}.regex`);
+            if (!ID_RE2.test(k)) bad2(`${w}.fields: bad name "${k}"`);
+            if (!isObj2(f)) return bad2(`${w}.fields.${k} must be an object`);
+            onlyKeys2(f, ["label", "selector", "regex"], `${w}.fields.${k}`);
+            if (Object.keys(f).length !== 1) bad2(`${w}.fields.${k} needs exactly one of label, selector, regex`);
+            if ("label" in f) str2(f.label, `${w}.fields.${k}.label`);
+            if ("selector" in f) str2(f.selector, `${w}.fields.${k}.selector`);
+            if ("regex" in f) rx2(f.regex, `${w}.fields.${k}.regex`);
             names.push(k);
           }
         }
         if ("secret" in raw) {
-          if (!Array.isArray(raw.secret) || raw.secret.some((s) => typeof s !== "string" || !names.includes(s))) bad(`${w}.secret must list field names`);
+          if (!Array.isArray(raw.secret) || raw.secret.some((s) => typeof s !== "string" || !names.includes(s))) bad2(`${w}.secret must list field names`);
         }
         if ("parse" in raw) {
-          if (raw.parse !== "card") bad(`${w}.parse must be "card"`);
-          if (!inLoop) bad(`${w}: parse only inside repeat`);
+          if (raw.parse !== "card") bad2(`${w}.parse must be "card"`);
+          if (!inLoop) bad2(`${w}: parse only inside repeat`);
         }
         ctx.vars.add(into);
         return;
       }
       case "shoot": {
-        onlyKeys(raw, ["id", "do", "selector", "into"], w);
-        str(raw.selector, `${w}.selector`);
-        const into = str(raw.into, `${w}.into`, 48);
-        if (!ID_RE.test(into)) bad(`${w}.into is not a valid name`);
+        onlyKeys2(raw, ["id", "do", "selector", "into"], w);
+        str2(raw.selector, `${w}.selector`);
+        const into = str2(raw.into, `${w}.into`, 48);
+        if (!ID_RE2.test(into)) bad2(`${w}.into is not a valid name`);
         ctx.vars.add(into);
         return;
       }
       case "post": {
-        onlyKeys(raw, ["id", "do", "to", "body", "else"], w);
-        const to = str(raw.to, `${w}.to`, 48);
-        if (!Object.prototype.hasOwnProperty.call(PLAN_ENDPOINTS, to)) bad(`${w}.to "${to}" is not a known endpoint`);
-        if (!isObj(raw.body) || Object.keys(raw.body).length > 12) bad(`${w}.body must be an object`);
+        onlyKeys2(raw, ["id", "do", "to", "body", "else"], w);
+        const to = str2(raw.to, `${w}.to`, 48);
+        if (!Object.prototype.hasOwnProperty.call(PLAN_ENDPOINTS, to)) bad2(`${w}.to "${to}" is not a known endpoint`);
+        if (!isObj2(raw.body) || Object.keys(raw.body).length > 12) bad2(`${w}.body must be an object`);
         for (const [k, v] of Object.entries(raw.body)) {
-          if (!ID_RE.test(k)) bad(`${w}.body: bad key "${k}"`);
-          const s = str(v, `${w}.body.${k}`, 80);
-          if (!/^\$[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)?$/.test(s)) bad(`${w}.body.${k} must be a $variable`);
+          if (!ID_RE2.test(k)) bad2(`${w}.body: bad key "${k}"`);
+          const s = str2(v, `${w}.body.${k}`, 80);
+          if (!/^\$[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)?$/.test(s)) bad2(`${w}.body.${k} must be a $variable`);
         }
-        if ("else" in raw) code(raw.else, `${w}.else`);
+        if ("else" in raw) code2(raw.else, `${w}.else`);
         return;
       }
       case "repeat": {
-        onlyKeys(raw, ["id", "do", "max", "steps", "onMax"], w);
-        if (nested) bad(`${w}: repeat cannot nest`);
-        int(raw.max, `${w}.max`, 1, PLAN_CAPS.repeat);
-        if (!Array.isArray(raw.steps) || !raw.steps.length) bad(`${w}.steps must be a non-empty list`);
-        if ("onMax" in raw) code(raw.onMax, `${w}.onMax`);
-        for (const s of raw.steps) step(s, ctx, true, true);
+        onlyKeys2(raw, ["id", "do", "max", "steps", "onMax"], w);
+        if (nested) bad2(`${w}: repeat cannot nest`);
+        int2(raw.max, `${w}.max`, 1, PLAN_CAPS.repeat);
+        if (!Array.isArray(raw.steps) || !raw.steps.length) bad2(`${w}.steps must be a non-empty list`);
+        if ("onMax" in raw) code2(raw.onMax, `${w}.onMax`);
+        for (const s of raw.steps) step2(s, ctx, true, true);
         return;
       }
       case "stopIf": {
-        onlyKeys(raw, ["id", "do", "when"], w);
-        if (!inLoop) bad(`${w}: stopIf only inside repeat`);
-        cond(raw.when, `${w}.when`, { counter: true });
+        onlyKeys2(raw, ["id", "do", "when"], w);
+        if (!inLoop) bad2(`${w}: stopIf only inside repeat`);
+        cond2(raw.when, `${w}.when`, { counter: true });
         return;
       }
       case "go": {
-        onlyKeys(raw, ["id", "do", "to"], w);
-        if (nested) bad(`${w}: go only at the top level`);
-        str(raw.to, `${w}.to`, 48);
+        onlyKeys2(raw, ["id", "do", "to"], w);
+        if (nested) bad2(`${w}: go only at the top level`);
+        str2(raw.to, `${w}.to`, 48);
         return;
       }
       case "fail": {
-        onlyKeys(raw, ["id", "do", "code"], w);
-        code(raw.code, `${w}.code`);
+        onlyKeys2(raw, ["id", "do", "code"], w);
+        code2(raw.code, `${w}.code`);
         return;
       }
       default:
-        return bad(`${w}: unknown step "${String(d).slice(0, 40)}"`);
+        return bad2(`${w}: unknown step "${String(d).slice(0, 40)}"`);
     }
   }
   function gotoTargets(steps, top) {
     for (const s of steps) {
-      if (s.do === "go" && !top.has(s.to)) bad(`step "${String(s.id)}": go target "${String(s.to)}" is not a top-level step`);
+      if (s.do === "go" && !top.has(s.to)) bad2(`step "${String(s.id)}": go target "${String(s.to)}" is not a top-level step`);
       if (s.do === "wait" && Array.isArray(s.any)) {
-        for (const a of s.any) if (!top.has(a.go)) bad(`step "${String(s.id)}": go target "${a.go}" is not a top-level step`);
+        for (const a of s.any) if (!top.has(a.go)) bad2(`step "${String(s.id)}": go target "${a.go}" is not a top-level step`);
       }
     }
   }
   function checkPlan(raw) {
-    if (!isObj(raw)) return bad("plan must be an object");
-    onlyKeys(raw, ["hosts", "inputs", "limits", "timing", "page", "patterns", "steps"], "plan");
-    if (!Array.isArray(raw.hosts) || !raw.hosts.length || raw.hosts.length > 8) bad("hosts must be 1..8 hostnames");
-    const hosts = raw.hosts.map((h) => str(h, "host", 253).toLowerCase());
-    for (const h of hosts) if (!PLAN_HOST_ALLOWLIST.includes(h)) bad(`host "${h}" is outside the bundled allowlist`);
-    if (!Array.isArray(raw.inputs) || raw.inputs.some((i) => !PLAN_INPUTS.includes(i))) bad("inputs must be from link, email, orderId");
+    if (!isObj2(raw)) return bad2("plan must be an object");
+    onlyKeys2(raw, ["hosts", "inputs", "limits", "timing", "page", "patterns", "steps"], "plan");
+    if (!Array.isArray(raw.hosts) || !raw.hosts.length || raw.hosts.length > 8) bad2("hosts must be 1..8 hostnames");
+    const hosts = raw.hosts.map((h) => str2(h, "host", 253).toLowerCase());
+    for (const h of hosts) if (!PLAN_HOST_ALLOWLIST.includes(h)) bad2(`host "${h}" is outside the bundled allowlist`);
+    if (!Array.isArray(raw.inputs) || raw.inputs.some((i) => !PLAN_INPUTS.includes(i))) bad2("inputs must be from link, email, orderId");
     const inputs = raw.inputs;
     if ("limits" in raw) {
       const l = raw.limits;
-      if (!isObj(l)) return bad("limits must be an object");
-      onlyKeys(l, ["steps", "repeat", "runMs", "tabs"], "limits");
+      if (!isObj2(l)) return bad2("limits must be an object");
+      onlyKeys2(l, ["steps", "repeat", "runMs", "tabs"], "limits");
       for (const k of ["steps", "repeat", "runMs", "tabs"]) {
-        if (k in l) int(l[k], `limits.${k}`, 1, PLAN_CAPS[k]);
+        if (k in l) int2(l[k], `limits.${k}`, 1, PLAN_CAPS[k]);
       }
     }
     if ("timing" in raw) {
       const t = raw.timing;
-      if (!isObj(t)) return bad("timing must be an object");
-      onlyKeys(t, ["pollMs", "waitMs", "newTabWaitMs"], "timing");
-      if ("pollMs" in t) int(t.pollMs, "timing.pollMs", 100, MAX_MS2);
-      for (const k of ["waitMs", "newTabWaitMs"]) if (k in t) int(t[k], `timing.${k}`, 1, MAX_MS2);
+      if (!isObj2(t)) return bad2("timing must be an object");
+      onlyKeys2(t, ["pollMs", "waitMs", "newTabWaitMs"], "timing");
+      if ("pollMs" in t) int2(t.pollMs, "timing.pollMs", 100, MAX_MS2);
+      for (const k of ["waitMs", "newTabWaitMs"]) if (k in t) int2(t[k], `timing.${k}`, 1, MAX_MS2);
     }
     const p = raw.page;
-    if (!isObj(p)) return bad("page must be an object");
-    onlyKeys(p, ["clickables", "labelCells", "alert", "alertText", "botCheck", "botCheckText"], "page");
-    for (const k of ["clickables", "labelCells", "alert", "botCheck"]) if (k in p) str(p[k], `page.${k}`);
-    for (const k of ["clickables", "labelCells", "alert", "alertText", "botCheck", "botCheckText"]) if (!(k in p)) bad(`page.${k} is required`);
-    rx(p.alertText, "page.alertText");
-    rx(p.botCheckText, "page.botCheckText");
+    if (!isObj2(p)) return bad2("page must be an object");
+    onlyKeys2(p, ["clickables", "labelCells", "alert", "alertText", "botCheck", "botCheckText"], "page");
+    for (const k of ["clickables", "labelCells", "alert", "botCheck"]) if (k in p) str2(p[k], `page.${k}`);
+    for (const k of ["clickables", "labelCells", "alert", "alertText", "botCheck", "botCheckText"]) if (!(k in p)) bad2(`page.${k} is required`);
+    rx2(p.alertText, "page.alertText");
+    rx2(p.botCheckText, "page.botCheckText");
     if ("patterns" in raw) {
-      if (!isObj(raw.patterns)) return bad("patterns must be an object");
+      if (!isObj2(raw.patterns)) return bad2("patterns must be an object");
       for (const [k, v] of Object.entries(raw.patterns)) {
-        if (!ID_RE.test(k)) bad(`patterns: bad name "${k}"`);
-        rx(v, `patterns.${k}`);
+        if (!ID_RE2.test(k)) bad2(`patterns: bad name "${k}"`);
+        rx2(v, `patterns.${k}`);
       }
     }
-    if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
+    if (!Array.isArray(raw.steps) || !raw.steps.length) return bad2("steps must be a non-empty list");
     const ctx = { ids: /* @__PURE__ */ new Set(), top: /* @__PURE__ */ new Set(), plan: raw, inputs, hosts, count: 0, vars: /* @__PURE__ */ new Set() };
-    for (const s of raw.steps) if (isObj(s) && typeof s.id === "string") ctx.top.add(s.id);
-    for (const s of raw.steps) step(s, ctx, false, false);
+    for (const s of raw.steps) if (isObj2(s) && typeof s.id === "string") ctx.top.add(s.id);
+    for (const s of raw.steps) step2(s, ctx, false, false);
     gotoTargets(raw.steps, ctx.top);
     const lim = effectiveLimits({ limits: raw.limits });
-    if (ctx.count > lim.steps) bad(`plan has ${ctx.count} steps, over its limit of ${lim.steps}`);
+    if (ctx.count > lim.steps) bad2(`plan has ${ctx.count} steps, over its limit of ${lim.steps}`);
   }
   function validatePlan(raw) {
     try {
       checkPlan(raw);
       return { ok: true };
     } catch (e) {
-      if (e instanceof Bad) return { ok: false, reason: e.message };
+      if (e instanceof Bad2) return { ok: false, reason: e.message };
       return { ok: false, reason: "plan could not be checked" };
     }
   }
   function validatePlanFile(raw) {
-    if (!isObj(raw)) return { ok: false, reason: "plan file must be an object" };
-    for (const k of Object.keys(raw)) if (k !== "version" && k !== "plans") return { ok: false, reason: `unknown top-level key "${k}"` };
+    if (!isObj2(raw)) return { ok: false, reason: "plan file must be an object" };
+    for (const k of Object.keys(raw)) if (k !== "version" && k !== "plans" && k !== "commands" && k !== "schema") return { ok: false, reason: `unknown top-level key "${k}"` };
     if (typeof raw.version !== "number" || !Number.isInteger(raw.version) || raw.version < 1) return { ok: false, reason: "version must be a positive integer" };
-    if (!isObj(raw.plans)) return { ok: false, reason: "plans must be an object" };
-    for (const [name, plan] of Object.entries(raw.plans)) {
-      if (!ID_RE.test(name)) return { ok: false, reason: `bad plan name "${name}"` };
+    if (!isObj2(raw.plans)) return { ok: false, reason: "plans must be an object" };
+    const plans = {};
+    const plans2 = {};
+    const unavailable = {};
+    for (const [name2, plan] of Object.entries(raw.plans)) {
+      if (!ID_RE2.test(name2)) return { ok: false, reason: `bad plan name "${name2}"` };
+      if (isObj2(plan) && plan.format === 2) {
+        const why = unavailableReason(plan);
+        if (why) {
+          unavailable[name2] = why;
+          continue;
+        }
+        const c2 = validatePlan2(plan);
+        if (c2.ok) plans2[name2] = plan;
+        else unavailable[name2] = `invalid: ${c2.reason}`.slice(0, 200);
+        continue;
+      }
       const c = validatePlan(plan);
-      if (!c.ok) return { ok: false, reason: `plan "${name}": ${c.reason}` };
+      if (!c.ok) return { ok: false, reason: `plan "${name2}": ${c.reason}` };
+      plans[name2] = plan;
     }
-    return { ok: true, file: raw };
+    let commands;
+    if ("commands" in raw) {
+      if (!isObj2(raw.commands)) return { ok: false, reason: "commands must be an object" };
+      commands = {};
+      for (const [type, target] of Object.entries(raw.commands)) {
+        if (!/^[A-Z][A-Z0-9_]{2,40}$/.test(type) || typeof target !== "string" || !ID_RE2.test(target)) return { ok: false, reason: `bad command mapping "${type}"` };
+        commands[type] = target;
+      }
+    }
+    return { ok: true, file: { version: raw.version, plans, plans2, unavailable, ...commands ? { commands } : {} } };
   }
-  var import_browser_polyfill_min6, PLAN_CAPS, PLAN_HOST_ALLOWLIST, PLAN_ENDPOINTS, PLAN_INPUTS, VALUE_INPUTS, PLAN_FAILURE_CODES, ID_RE, MAX_STR, MAX_RX, MAX_MS2, OPENED, Bad, bad, bundledCheck2, BUNDLED_PLANS, BUNDLED_PLANS_ERROR;
+  var import_browser_polyfill_min7, PLAN_CAPS, PLAN_HOST_ALLOWLIST, PLAN_ENDPOINTS, PLAN_INPUTS, VALUE_INPUTS, PLAN_FAILURE_CODES, ID_RE2, MAX_STR2, MAX_RX2, MAX_MS2, OPENED, Bad2, bad2, bundledCheck2, BUNDLED_PLANS, BUNDLED_PLANS_ERROR;
   var init_stepPlan = __esm({
     "src/lib/stepPlan.ts"() {
       "use strict";
-      import_browser_polyfill_min6 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min7 = __toESM(require_browser_polyfill_min(), 1);
       init_plans_default();
       init_egiftCommand();
+      init_plan2();
       PLAN_CAPS = { steps: 600, repeat: 100, runMs: 12e5, tabs: 4 };
       PLAN_HOST_ALLOWLIST = EGIFT_HOSTS;
       PLAN_ENDPOINTS = { egift: "/api/extension/egift" };
@@ -1043,15 +1797,15 @@
         "click-denied",
         "plan-failed"
       ];
-      ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
-      MAX_STR = 2e3;
-      MAX_RX = 500;
+      ID_RE2 = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
+      MAX_STR2 = 2e3;
+      MAX_RX2 = 500;
       MAX_MS2 = 3e5;
       OPENED = ["new-tab", "same-tab", "kept-in-tab"];
-      Bad = class extends Error {
+      Bad2 = class extends Error {
       };
-      bad = (m) => {
-        throw new Bad(m);
+      bad2 = (m) => {
+        throw new Bad2(m);
       };
       bundledCheck2 = validatePlanFile(plans_default_default);
       BUNDLED_PLANS = bundledCheck2.ok ? bundledCheck2.file : null;
@@ -1060,11 +1814,11 @@
   });
 
   // src/lib/planKey.ts
-  var import_browser_polyfill_min7;
+  var import_browser_polyfill_min8;
   var init_planKey = __esm({
     "src/lib/planKey.ts"() {
       "use strict";
-      import_browser_polyfill_min7 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min8 = __toESM(require_browser_polyfill_min(), 1);
     }
   });
 
@@ -1073,13 +1827,15 @@
     const x = s ?? { source: "bundled", version: BUNDLED_PLANS?.version ?? 0, code: "no-tracker" };
     return `Plans v${x.version} (${x.source}, ${x.code})`;
   }
-  var import_browser_polyfill_min8, PLAN_STATUS_KEY;
+  var import_browser_polyfill_min9, NEGOTIATION_QUERY, PLAN_STATUS_KEY;
   var init_planRemote = __esm({
     "src/lib/planRemote.ts"() {
       "use strict";
-      import_browser_polyfill_min8 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min9 = __toESM(require_browser_polyfill_min(), 1);
       init_stepPlan();
       init_planKey();
+      init_plan2();
+      NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(",")}`;
       PLAN_STATUS_KEY = "remotePlansStatus";
     }
   });
@@ -1087,7 +1843,7 @@
   // src/popup/popup.ts
   var require_popup = __commonJS({
     "src/popup/popup.ts"() {
-      var import_browser_polyfill_min9 = __toESM(require_browser_polyfill_min());
+      var import_browser_polyfill_min10 = __toESM(require_browser_polyfill_min());
       init_storage();
       init_access();
       init_version();

@@ -1,30 +1,21 @@
 {
   "manifest_version": 3,
   "name": "Reselling Tracker Sync",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Auto-syncs Amazon and Walmart orders to your Resell Tracker instance",
   "permissions": [
     "storage",
     "alarms",
     "tabs",
     "scripting",
-    "debugger"
+    "debugger",
+    "downloads"
   ],
   "host_permissions": [
-    "https://www.amazon.com/*",
-    "https://www.walmart.com/*",
-    "https://www.costco.com/*",
-    "https://ecom-api.costco.com/*",
-    "https://www.fedex.com/*",
-    "https://www.ups.com/*",
-    "https://www.memberedelivery.com/*",
-    "https://trans-rmabarcode-images-na.s3.amazonaws.com/*",
-    "https://transportation-hazmat-images.s3.amazonaws.com/*",
-    "https://trans-qrcode-images-na.s3.amazonaws.com/*"
+    "https://*/*"
   ],
   "optional_host_permissions": [
-    "http://*/*",
-    "https://*/*"
+    "http://*/*"
   ],
   "background": {
     "service_worker": "background.js"

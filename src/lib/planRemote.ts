@@ -6,6 +6,10 @@
 // Values (plan text, keys, signatures) are never logged.
 import { BUNDLED_PLANS, validatePlanFile, type PlanFile } from './stepPlan.ts';
 import { PLAN_PUBLIC_KEY_B64 } from './planKey.ts';
+import { INTERPRETER_VERSION, STEP_NAMES } from './plan2.ts';
+
+/** Query the tracker gets with each plan fetch: what this interpreter can run (capability negotiation). */
+export const NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(',')}`;
 
 export const PLAN_STORAGE_KEY = 'remotePlans';
 export const PLAN_STATUS_KEY = 'remotePlansStatus';
@@ -121,7 +125,7 @@ export async function loadRemotePlans(tracker: { base: string; headers: Record<s
     } else if (tracker) {
       const headers: Record<string, string> = { ...tracker.headers };
       if (current?.stored.etag) headers['If-None-Match'] = current.stored.etag;
-      const res = await (deps.fetch ?? fetch)(`${tracker.base.replace(/\/$/, '')}/api/extension/plans`, { headers, cache: 'no-store' });
+      const res = await (deps.fetch ?? fetch)(`${tracker.base.replace(/\/$/, '')}/api/extension/plans?${NEGOTIATION_QUERY}`, { headers, cache: 'no-store' });
       if (res.status === 304 && current) {
         code = 'not-modified';
       } else if (!res.ok) {

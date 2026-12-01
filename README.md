@@ -1,6 +1,6 @@
 # Resell Tracker Sync Extension
 
-Browser extension (Chrome, Firefox, Safari) that automatically syncs Amazon and Walmart orders to your self-hosted [Resell Tracker](https://github.com/frindle/resell-tracker) instance whenever you visit your orders pages.
+Browser extension (Chrome and Brave) that automatically syncs Amazon and Walmart orders to your self-hosted [Resell Tracker](https://github.com/frindle/resell-tracker) instance whenever you visit your orders pages.
 
 ## Features
 
@@ -25,16 +25,6 @@ npm run build
 2. Enable Developer Mode
 3. Click "Load unpacked" → select the `dist/` folder
 
-**Firefox**
-1. Go to `about:debugging#/runtime/this-firefox`
-2. Click "Load Temporary Add-on" → select `dist/manifest.json`
-
-**Safari**
-```bash
-xcrun safari-web-extension-converter dist/ --project-location ./safari --app-name "Resell Tracker Sync"
-```
-Then open the Xcode project, build, and enable in Safari → Settings → Extensions.
-
 ### 3. Configure
 
 Click the extension icon → Settings, enter your tracker URL (e.g. `http://10.0.12.39:3000`) and click Connect. If the tracker does not accept this browser yet, a tracker tab opens: sign in if asked and click Approve. The extension then receives the tracker's shared secret and the approving user by itself.
@@ -50,6 +40,14 @@ npm run watch   # rebuilds on file changes
 The `/api/import` endpoint needs to accept a `trackingNumbers` array on each order. This is tracked in the main repo's TODO.
 
 ## Changelog
+
+### 1.8.0
+
+- **Generic signed plans.** A new merchant, flow or page format is now a signed edit to the tracker's `config/plans.json`, not an extension release. A format-2 plan declares its own `hosts`, typed `inputs` (url on the plan's hosts with an optional path regex, id, text, number) and steps: `open`, `navigate`, `wait`, `click`, `fill`, `select`, `key`, `scroll`, `read` (fields, attributes, lists, the current url), `image`, `pdf`, `fetch`, `download`, `set`, `if`/`else`, `each`, `break`, `stop`, `post` and `fail`. The existing eGift plan format keeps working.
+- **`RUN_PLAN` command** with `{plan, inputs}`, and a plan file can map an existing command type to a plan (`FETCH_RETURN_LABEL` now runs the `amazonReturnLabel` plan, with the built-in runner as the fallback when the plan cannot run). A plan posts its result to `/api/extension/plan-result`.
+- **Permissions.** `host_permissions` is now `https://*/*` so plans can name hosts without a release; adds the `downloads` permission. Hard rules no plan can override: never fill password or payment-card fields, never click place order / buy / pay / checkout / transfer / withdraw / send money / delete / cancel order / sign out, never read cookies or storage. A plan may add deny words, never remove any. Plan runs still stop at the plan's hosts and the tracker is never a target.
+- **Capability negotiation.** The plan fetch sends the interpreter version and step list; a plan that needs more is marked unavailable (the command fails "extension too old for plan X", or the built-in runner takes over) instead of the whole file being rejected. Failure reports carry plan, version, step id and type, code and detail.
+- **Chrome and Brave only.** The Firefox build and `dist-firefox/` are removed.
 
 ### 1.7.0
 
