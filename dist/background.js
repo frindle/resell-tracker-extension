@@ -50,6 +50,147 @@
     }
   });
 
+  // src/lib/pageDiag.ts
+  var MAX_ITEMS = 12;
+  var MAX_IMAGES = 10;
+  var MAX_TOKENS = 16;
+  var MAX_READ = 2e3;
+  var UI_WORDS = new Set(`
+a about account add address all amazon an and are as at back bag buy by cancel cancelled captcha card cards cart carrier
+change check checkout click close code complete confirm contact continue copy costco create deliver delivered delivery
+details done download drop dropoff edit email enter error estimated exception expected fedex for from gift go help here
+history home how if image in info is it item items label labels left link load loading log login manage my need new
+next no not of off on open or order orders out package page password pay payment pending pickup please print privacy
+problem qr question questions receipt redeem refund remove replace request required resend reset retry return returns
+review rma save search secure see select send service shipment shipped shipping sign signin signout sorry status step
+submit support terms thank thanks the this to today track tracker tracking try unable update ups usps use verify view
+visit wait we welcome what when where which with yes you your
+`.split(/\s+/).filter(Boolean));
+  var PATH_WORDS = new Set(`
+account accounts api asin bag buy cart checkout css details dp gp history label labels order orders progress receipt
+returns return rma shipment track tracking your yourorders ship status help ref handler widgets images captcha ap signin
+product products print pdf qr media store stores package packages delivery deliveries gift egift redeem css js
+`.split(/\s+/).filter(Boolean));
+  var KEEP_HOST_RE = /(?:^|\.)(?:amazon\.(?:com|ca|co\.uk|de|fr|it|es|co\.jp|in|com\.au|com\.mx)|amazonaws\.com|media-amazon\.com|ssl-images-amazon\.com|cloudfront\.net|fedex\.com|ups\.com|usps\.com)$/;
+  var FILE_EXT = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "html", "js", "css"]);
+  function shapeText(text, maxTokens = MAX_TOKENS) {
+    const out = [];
+    for (const raw of String(text ?? "").slice(0, MAX_READ).split(/\s+/)) {
+      const bare = raw.replace(/^[^\p{L}\p{N}$]+|[^\p{L}\p{N}]+$/gu, "");
+      if (!bare) continue;
+      let k;
+      if (/^[\p{N}$.,:/#-]+$/u.test(bare) && /\d/.test(bare)) k = bare.replace(/\d/g, "0");
+      else if (/\d/.test(bare) || bare.includes("@") || /^https?:/i.test(bare)) k = "<w>";
+      else k = UI_WORDS.has(bare.toLowerCase()) ? bare.toLowerCase() : "<w>";
+      if (k === "<w>" && out[out.length - 1] === "<w>") out[out.length - 1] = "<w>+";
+      else if (k === "<w>" && out[out.length - 1] === "<w>+") continue;
+      else out.push(k);
+      if (out.length >= maxTokens) break;
+    }
+    return out.join(" ");
+  }
+  function shapeHost(host) {
+    const h = String(host ?? "").toLowerCase();
+    return /^[a-z0-9.-]{3,100}$/.test(h) && KEEP_HOST_RE.test(h) ? h : "<host>";
+  }
+  function shapePath(pathname) {
+    const p = String(pathname ?? "").split(/[?#]/)[0];
+    const segs = p.split("/").filter(Boolean).slice(0, 8).map((seg) => {
+      const m = /^([a-z][a-z-]{0,23})(?:\.([a-z]{2,4}))?$/.exec(seg.toLowerCase());
+      if (!m) return "<id>";
+      if (!m[1].split("-").every((w) => PATH_WORDS.has(w) || UI_WORDS.has(w))) return "<id>";
+      return m[2] && FILE_EXT.has(m[2]) ? `${m[1]}.${m[2]}` : m[2] ? `${m[1]}.<w>` : m[1];
+    });
+    return "/" + segs.join("/");
+  }
+  function parts(url) {
+    try {
+      const u = new URL(String(url ?? ""));
+      return { host: u.hostname, path: u.pathname };
+    } catch {
+      return { host: "", path: String(url ?? "").startsWith("/") ? String(url) : "" };
+    }
+  }
+  var list = (v) => (Array.isArray(v) ? v : []).slice(0, MAX_ITEMS * 2).map((x) => shapeText(x)).filter(Boolean).slice(0, MAX_ITEMS);
+  function buildDiag(raw) {
+    const r = raw ?? {};
+    const images = (Array.isArray(r.images) ? r.images : []).slice(0, MAX_IMAGES).map((im) => {
+      const { host, path } = parts(im?.src);
+      return { alt: shapeText(im?.alt, 12), host: shapeHost(host), path: shapePath(path) };
+    });
+    return {
+      path: shapePath(parts(r.url).path),
+      title: shapeText(r.title),
+      headings: list(r.headings),
+      buttons: list(r.buttons),
+      links: list(r.links),
+      labels: list(r.labels),
+      images
+    };
+  }
+  function readRawPage(doc = document) {
+    const texts = (sel, max) => {
+      const out = [];
+      const nodes = doc.querySelectorAll(sel);
+      for (let i = 0; i < nodes.length && out.length < max; i++) {
+        const n = nodes[i];
+        const t = (n.getAttribute("aria-label") || n.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200);
+        if (t) out.push(t);
+      }
+      return out;
+    };
+    const images = [];
+    const imgs = doc.querySelectorAll("img");
+    for (let i = 0; i < imgs.length && images.length < 10; i++) {
+      const im = imgs[i];
+      const src = im.getAttribute("src") || "";
+      if (src && !src.startsWith("data:")) images.push({ alt: (im.getAttribute("alt") || "").slice(0, 200), src: src.slice(0, 500) });
+    }
+    return {
+      url: String(doc.location?.href ?? ""),
+      title: String(doc.title ?? "").slice(0, 200),
+      headings: texts("h1,h2,h3", 12),
+      buttons: texts('button,[role="button"],input[type="submit"],input[type="button"]', 12),
+      links: texts("a[href]", 12),
+      labels: texts("label", 12),
+      images
+    };
+  }
+
+  // src/background/diagCapture.ts
+  var last = null;
+  var CAPTURE_MS = 3e3;
+  async function captureDiag(tabId) {
+    if (tabId == null) return;
+    try {
+      let timer;
+      const res = await Promise.race([
+        chrome.scripting.executeScript({ target: { tabId }, func: readRawPage, injectImmediately: true }),
+        new Promise((done) => {
+          timer = setTimeout(() => done(null), CAPTURE_MS);
+        })
+      ]).finally(() => clearTimeout(timer));
+      const raw = res?.[0]?.result;
+      if (raw) last = buildDiag(raw);
+    } catch {
+    }
+  }
+  function clearDiag() {
+    last = null;
+  }
+  function takeDiag() {
+    const d = last;
+    last = null;
+    return d;
+  }
+  function withDiag(result) {
+    const diag = takeDiag();
+    if (!diag) return result;
+    if (typeof result === "string") return { error: result, diag };
+    if (result && typeof result === "object" && !Array.isArray(result)) return { ...result, diag };
+    return result;
+  }
+
   // src/lib/tracker-script.ts
   var TRACKER_SCRIPT_ID = "tracker-status";
   function hostPatternFor(trackerUrl) {
@@ -507,13 +648,13 @@
   function summarizeResult(r) {
     if (r.blocked) return "ignored (sign-in or block page)";
     if (r.parseFailed) return "could not parse page";
-    const parts = [];
+    const parts2 = [];
     const verb = r.mode === "compare" ? ["would create", "would update"] : ["new", "updated"];
-    if (r.created) parts.push(`${r.created} ${verb[0]}`);
-    if (r.updated) parts.push(`${r.updated} ${verb[1]}`);
-    if (r.unchanged) parts.push(`${r.unchanged} unchanged`);
-    if (r.discrepancies) parts.push(`${r.discrepancies} needs review`);
-    const text = parts.length ? parts.join(", ") : "nothing found";
+    if (r.created) parts2.push(`${r.created} ${verb[0]}`);
+    if (r.updated) parts2.push(`${r.updated} ${verb[1]}`);
+    if (r.unchanged) parts2.push(`${r.unchanged} unchanged`);
+    if (r.discrepancies) parts2.push(`${r.discrepancies} needs review`);
+    const text = parts2.length ? parts2.join(", ") : "nothing found";
     return r.mode === "compare" ? `${text} (compare only)` : text;
   }
 
@@ -748,10 +889,10 @@
     return s.status === "capped" ? `${base} (page cap reached)` : s.status === "error" ? `${base} (${s.message})` : base;
   }
   function createSyncRunner(deps2) {
-    let running5 = false;
+    let running4 = false;
     async function run(opts = {}) {
-      if (running5) return { started: false, reason: "a sync is already running" };
-      running5 = true;
+      if (running4) return { started: false, reason: "a sync is already running" };
+      running4 = true;
       const maxPages = opts.maxPages ?? DEFAULT_MAX_PAGES;
       const paceMs = opts.paceMs ?? DEFAULT_PACE_MS;
       const sum = { status: "done", pages: 0, created: 0, updated: 0, unchanged: 0, discrepancies: 0, message: "" };
@@ -842,16 +983,16 @@
             seenLists.add(listUrl);
             const out = await visit(listUrl);
             if (!out) break;
-            const list = out.kind === "result" ? out.result.list : void 0;
-            for (const n of list?.needs ?? []) {
+            const list2 = out.kind === "result" ? out.result.list : void 0;
+            for (const n of list2?.needs ?? []) {
               const key = digitsOf(n.orderNumber);
               if (!needs.has(n.orderNumber)) needs.set(n.orderNumber, n);
               if (n.detailUrl && classifyAmazonUrl(n.detailUrl) !== "detail") continue;
               if (!targets.has(key)) targets.set(key, { orderNumber: n.orderNumber, url: n.detailUrl, stages: [] });
             }
-            if (!list || list.reachedWindow || list.allComplete || !list.nextUrl) break;
-            if (plan && list.anyKnown) break;
-            listUrl = list.nextUrl;
+            if (!list2 || list2.reachedWindow || list2.allComplete || !list2.nextUrl) break;
+            if (plan && list2.anyKnown) break;
+            listUrl = list2.nextUrl;
           }
         }
         if (sum.status === "done") {
@@ -877,11 +1018,11 @@
           } catch {
           }
         }
-        running5 = false;
+        running4 = false;
       }
       return sum;
     }
-    return { run, isRunning: () => running5 };
+    return { run, isRunning: () => running4 };
   }
 
   // src/lib/capturePoke.ts
@@ -1077,6 +1218,7 @@
       return waiter ?? { kind: "timeout" };
     },
     async closeTab(tabId) {
+      await captureDiag(tabId);
       if (runWindowId !== null) await chrome.windows.remove(runWindowId);
       else await chrome.tabs.remove(tabId);
     },
@@ -1147,7 +1289,7 @@
   }
 
   // src/background/carrierRun.ts
-  var MAX_ITEMS = 5;
+  var MAX_ITEMS2 = 5;
   var MAX_TEXT = 2e5;
   var POLL_MS = 2e3;
   var WAIT_MS = 4e4;
@@ -1177,7 +1319,7 @@
     if (!p || !Array.isArray(p.items)) return { error: "bad payload" };
     if (userId && p.userId != null && String(p.userId) !== String(userId)) return { error: "command is for another user" };
     const items = [];
-    for (const it of p.items.slice(0, MAX_ITEMS)) {
+    for (const it of p.items.slice(0, MAX_ITEMS2)) {
       const c = it?.carrier;
       const n = String(it?.trackingNumber ?? "").replace(/\s+/g, "").toUpperCase();
       if ((c === "fedex" || c === "ups") && /^[A-Z0-9]{8,40}$/.test(n)) items.push({ carrier: c, trackingNumber: n });
@@ -1238,10 +1380,15 @@
       tabId = tab.id;
       if (tabId == null) return { ok: false, reason: `${item.carrier} tab failed to open` };
       const { text, blocked } = await readWhenReady(tabId, ready, opts.waitMs, opts.pollMs);
-      if (!text) return { ok: false, reason: await timeoutReason(tabId, item, blocked) };
+      if (!text) {
+        await captureDiag(tabId);
+        return { ok: false, reason: await timeoutReason(tabId, item, blocked) };
+      }
       const r = await post({ carrier: item.carrier, trackingNumber: item.trackingNumber, url, text });
+      if (!r.ok) await captureDiag(tabId);
       return r.ok ? { ok: true } : { ok: false, reason: `${item.carrier} tracker answered ${r.status}` };
     } catch (e) {
+      await captureDiag(tabId);
       const name2 = e instanceof Error && e.name ? e.name : typeof e;
       return { ok: false, reason: `${item.carrier} error ${name2}`.slice(0, 60) };
     } finally {
@@ -1845,23 +1992,23 @@
   }
   async function waitFor(tabId, cfg, ok, keep, waitMs2 = cfg.waitMs) {
     const hold = botHold(waitMs2, Date.now(), BOT_HOLD_MS);
-    let last = null;
+    let last2 = null;
     while (Date.now() < hold.deadline) {
       await sleep4(cfg.pollMs);
       try {
         const s = await read(tabId, cfg.page);
         if (!s) continue;
-        last = s;
-        if (ok(s)) return { hit: s, last };
+        last2 = s;
+        if (ok(s)) return { hit: s, last: last2 };
         if (hold.seen(!!s.botCheck, Date.now())) await bringToFront(tabId).catch(() => {
         });
       } catch {
       }
     }
-    if (last?.botCheck) keep.add(tabId);
-    return { hit: null, last };
+    if (last2?.botCheck) keep.add(tabId);
+    return { hit: null, last: last2 };
   }
-  var timedOut = (last, otherwise) => last?.botCheck ? "bot-check" : otherwise;
+  var timedOut = (last2, otherwise) => last2?.botCheck ? "bot-check" : otherwise;
   function hostOf(url) {
     try {
       return url ? new URL(url).hostname.toLowerCase() : "";
@@ -1929,12 +2076,12 @@
         await sleep4(cfg.stepDelayMs);
       }
       step3 = "page";
-      const list = await waitFor(tabId, cfg, (s) => s.hasOpen || s.alert || !!card(s), keepTabs);
-      if (!list.hit) return egiftReport(0, 0, timedOut(list.last, list.last?.hasEmail ? "email-no-response" : "page-timeout"));
-      if (list.hit.alert && !list.hit.hasOpen && !card(list.hit)) return egiftReport(0, 0, "email-rejected");
-      const titles = list.hit.titles ?? [];
+      const list2 = await waitFor(tabId, cfg, (s) => s.hasOpen || s.alert || !!card(s), keepTabs);
+      if (!list2.hit) return egiftReport(0, 0, timedOut(list2.last, list2.last?.hasEmail ? "email-no-response" : "page-timeout"));
+      if (list2.hit.alert && !list2.hit.hasOpen && !card(list2.hit)) return egiftReport(0, 0, "email-rejected");
+      const titles = list2.hit.titles ?? [];
       let cardTab = tabId;
-      if (!card(list.hit)) {
+      if (!card(list2.hit)) {
         step3 = "open";
         tabs2 = watchNewTabs(tabId);
         for (const attempt of ["new-tab", "kept-in-tab"]) {
@@ -2038,6 +2185,7 @@
       return egiftReport(cards, saved, egiftErrorCode(step3, e), opened, counts);
     } finally {
       clearInterval(keep);
+      if (failure || !saved) await captureDiag(tabId);
       if (camera) await camera.close().catch(() => {
       });
       if (tabs2) {
@@ -2323,6 +2471,7 @@
             id: "label",
             do: "image",
             altRx: "^\\s*return\\s+mailing\\s+label\\s*$",
+            srcRx: "^https://www\\.amazon\\.com/documents/download/[A-Za-z0-9._-]+/ShipperLabel(?:\\?.*)?$",
             hosts: [
               "www.amazon.com"
             ],
@@ -2510,7 +2659,11 @@
     /** A fetch step's response text. */
     fetchBytes: 4 * 1024 * 1024,
     /** All files in one result post. */
-    postBytes: 24 * 1024 * 1024
+    postBytes: 24 * 1024 * 1024,
+    /** The text of a post step's data (files are counted apart). */
+    postData: 256 * 1024,
+    /** The JSON body of a fetch step. */
+    fetchBody: 64 * 1024
   };
   var DEFAULT_IMAGE_BYTES = 5 * 1024 * 1024;
   var PLAN2_ENDPOINTS = { result: "/api/extension/plan-result", egift: "/api/extension/egift" };
@@ -2531,11 +2684,33 @@
     "sign out",
     "sign off",
     "log out",
-    "logout"
+    "logout",
+    "log off",
+    "logoff",
+    "signout",
+    "sign-out"
   ];
   var escapeWord = (w) => w.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
   function denySource(extra = []) {
     return `\\b(?:${[...BASE_DENY_WORDS, ...extra].map(escapeWord).join("|")})\\b`;
+  }
+  function urlDenied(url, extra = []) {
+    let u;
+    try {
+      u = new URL(url);
+    } catch {
+      return true;
+    }
+    return textDenied(`${u.pathname} ${u.search}`, extra);
+  }
+  function textDenied(text, extra = []) {
+    let t = text;
+    try {
+      t = decodeURIComponent(text.replace(/\+/g, " "));
+    } catch {
+    }
+    t = t.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_/.=&?:;,{}[\]"'%]+/g, " ");
+    return new RegExp(denySource(extra), "i").test(t);
   }
   var HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
   var LOCAL_SUFFIX = /\.(local|localhost|internal|lan|home|home\.arpa|corp|intranet)$/;
@@ -2713,9 +2888,9 @@
     }
     for (const k of ["any", "all"]) {
       if (k in v) {
-        const list = v[k];
-        if (!Array.isArray(list) || !list.length || list.length > 8) return bad(`${where}.${k} must be 1..8 conditions`);
-        for (const [i, c] of list.entries()) cond(c, `${where}.${k}[${i}]`, ctx, depth + 1);
+        const list2 = v[k];
+        if (!Array.isArray(list2) || !list2.length || list2.length > 8) return bad(`${where}.${k} must be 1..8 conditions`);
+        for (const [i, c] of list2.entries()) cond(c, `${where}.${k}[${i}]`, ctx, depth + 1);
       }
     }
     if ("not" in v) cond(v.not, `${where}.not`, ctx, depth + 1);
@@ -2751,7 +2926,9 @@
     if (typeof d !== "string" || !STEP_NAMES.includes(d)) return bad(`${w}: unknown step "${String(d).slice(0, 40)}"`);
     ctx.used.add(d);
     const into = (k = "into") => {
-      ctx.vars.add(name(raw[k], `${w}.${k}`));
+      const n = name(raw[k], `${w}.${k}`);
+      if (ctx.inputs.has(n)) bad(`${w}.${k} "${n}" is also an input name`);
+      ctx.vars.add(n);
     };
     const elseCode = () => {
       if ("else" in raw) code(raw.else, `${w}.else`);
@@ -2916,6 +3093,7 @@
         if (!ctx.vars.has(src.split(".")[0]) && !ctx.inputs.has(src.split(".")[0])) bad(`${w}.in names "${src}", which is not set before this step`);
         int(raw.max, `${w}.max`, 1, PLAN2_CAPS.each);
         const as = name(raw.as, `${w}.as`);
+        if (ctx.inputs.has(as)) bad(`${w}.as "${as}" is also an input name`);
         ctx.vars.add(as);
         block(raw.steps, `${w}.steps`, ctx, { each: depth.each + 1, loop: depth.loop + 1 });
         return;
@@ -3066,8 +3244,6 @@
     if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
     const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0 };
     for (const s of raw.steps) step(s, ctx, { each: 0, loop: 0 });
-    const needs = new Set(raw.needs ?? []);
-    void needs;
   }
   function validatePlan2(raw) {
     try {
@@ -3556,19 +3732,19 @@
     };
     async function wait(step3, iter) {
       const t = need();
-      const list = [...step3.any?.map((a) => a.when) ?? [], ...step3.until ? [step3.until] : []];
-      const altAt = list.length;
-      if (step3.timeoutAlt) list.push(step3.timeoutAlt.when);
-      const req = conds(list);
+      const list2 = [...step3.any?.map((a) => a.when) ?? [], ...step3.until ? [step3.until] : []];
+      const altAt = list2.length;
+      if (step3.timeoutAlt) list2.push(step3.timeoutAlt.when);
+      const req = conds(list2);
       const hold = botHold(step3.timeoutMs ?? timing.waitMs, driver.now(), BOT_HOLD_MS);
       const tag = (m) => hold.held ? `${m} after botCheck` : m;
-      let last = null;
+      let last2 = null;
       while (driver.now() < hold.deadline) {
         await driver.sleep(timing.pollMs);
         try {
           const r = await driver.probe(t, req);
           if (!r) continue;
-          last = r;
+          last2 = r;
           if (step3.any) {
             for (const [i, a] of step3.any.entries()) {
               if (!holds(a.when, i, r)) continue;
@@ -3583,12 +3759,12 @@
         }
       }
       let code3 = iter === 0 && step3.timeoutFirst ? step3.timeoutFirst : step3.timeout;
-      if (step3.timeoutAlt && last && last.hits[altAt]) code3 = step3.timeoutAlt.code;
-      if (last?.botCheck) {
+      if (step3.timeoutAlt && last2 && last2.hits[altAt]) code3 = step3.timeoutAlt.code;
+      if (last2?.botCheck) {
         code3 = "bot-check";
         driver.keepOpen?.(t);
       }
-      return { flow: failFlow(code3, step3.id), matched: last?.botCheck ? "botCheck" : "timeout" };
+      return { flow: failFlow(code3, step3.id), matched: last2?.botCheck ? "botCheck" : "timeout" };
     }
     async function follow(step3, spec) {
       let t = need();
@@ -4239,6 +4415,14 @@
     }
     return out;
   }
+  function pickPlan(sel, name2) {
+    const f = sel.file;
+    const p = f?.plans2?.[name2];
+    if (f && p) return { kind: "plan", plan: p, version: f.version };
+    const why = f?.unavailable?.[name2];
+    if (f && why) return { kind: "unavailable", reason: why };
+    return { kind: "unknown" };
+  }
 
   // src/background/egiftPlan.ts
   var PLAN_NAME = "costcoEgift";
@@ -4267,6 +4451,17 @@
     }
   }
 
+  // src/lib/planGate.ts
+  var held = false;
+  function claimPlanRun() {
+    if (held) return false;
+    held = true;
+    return true;
+  }
+  function releasePlanRun() {
+    held = false;
+  }
+
   // src/lib/plan2Run.ts
   var truthy = (v) => v != null && v !== "" && v !== false && v !== 0 && !(Array.isArray(v) && v.length === 0);
   var b64Bytes = (b) => Math.floor(b.length * 3 / 4) - (b.endsWith("==") ? 2 : b.endsWith("=") ? 1 : 0);
@@ -4283,6 +4478,7 @@
     const deny = denySource(plan.deny);
     const vars = { ...rawInputs };
     const origin = {};
+    const inputNames = new Set(Object.keys(plan.inputs));
     const files = {};
     const trace = [];
     const start = driver.now();
@@ -4302,7 +4498,7 @@
       const origins = [];
       const touch = (ref) => {
         const o = origin[ref.split(".")[0]];
-        if (o) origins.push(o);
+        if (o) origins.push(...o);
       };
       const whole = wholeRef(s);
       if (whole) {
@@ -4357,14 +4553,16 @@
     async function exec(step3) {
       if (++executed > lim.steps) return fail(step3, "too-many-steps");
       if (driver.now() - start > lim.runMs) return fail(step3, "run-timeout");
+      if (driver.tabCount && driver.tabCount() > lim.tabs) return fail(step3, "too-many-tabs");
       trace.push(step3.id);
       const optional = step3.optional === true;
       const miss = (dflt, detail) => optional ? "next" : fail(step3, elseCode(step3, dflt), detail);
       switch (step3.do) {
         case "open": {
-          if (tabs2 >= lim.tabs) return fail(step3, "too-many-tabs");
+          if ((driver.tabCount ? driver.tabCount() : tabs2) >= lim.tabs) return fail(step3, "too-many-tabs");
           const u = urlFor(step3.url);
           if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host");
+          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
           tab = await driver.open(u.url);
           tabs2++;
           return "next";
@@ -4372,6 +4570,7 @@
         case "navigate": {
           const u = urlFor(step3.url);
           if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host");
+          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
           await driver.navigate(need(), u.url);
           return "next";
         }
@@ -4419,8 +4618,9 @@
           const value = got ?? (step3.list ? [] : null);
           const empty = value == null || Array.isArray(value) && !value.length || typeof value === "object" && !Array.isArray(value) && Object.values(value).every((x) => x == null);
           if (empty && step3.required === true) return fail(step3, elseCode(step3, "read-empty"), "nothing matched");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
           vars[step3.into] = value;
-          origin[step3.into] = await driver.host(need());
+          origin[step3.into] = [await driver.host(need())];
           return "next";
         }
         case "image": {
@@ -4433,11 +4633,12 @@
           else {
             if (!urlOnHosts(found.url, hosts, opts.trackerHost)) return miss("image-host", "image is not on an allowed host");
             const ih = new URL(found.url).hostname.toLowerCase();
-            b64 = await driver.fetchBytes(need(), found.url, sameSite(ih, await driver.host(need())), max);
+            b64 = await driver.fetchBytes(need(), found.url, sameSite(ih, await driver.host(need())), max, hosts);
           }
           const f = await fileFrom(step3, b64, max);
           if (f === "missing") return miss("image-not-found", "image could not be fetched");
           if (f === "bad") return miss("image-invalid", "image failed the type or size check");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
           files[step3.into] = f;
           vars[step3.into] = { file: step3.into, format: f.format, bytes: b64Bytes(f.b64) };
           return "next";
@@ -4447,6 +4648,7 @@
           const b64 = await driver.pdf(need());
           const f = await fileFrom({ ...step3, formats: ["pdf"] }, b64, max);
           if (typeof f === "string") return miss(f === "bad" ? "pdf-invalid" : "pdf-unavailable", "the page could not be printed to a valid PDF");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
           files[step3.into] = f;
           vars[step3.into] = { file: step3.into, format: "pdf", bytes: b64Bytes(f.b64) };
           return "next";
@@ -4460,10 +4662,11 @@
           if (r === "nodownload") return miss("download-not-started", "the page started no download");
           if (!urlOnHosts(r.url, hosts, opts.trackerHost)) return miss("download-host", "download is not on an allowed host");
           const dh = new URL(r.url).hostname.toLowerCase();
-          const b64 = await driver.fetchBytes(need(), r.url, sameSite(dh, await driver.host(need())), max);
+          const b64 = await driver.fetchBytes(need(), r.url, sameSite(dh, await driver.host(need())), max, hosts);
           const f = await fileFrom(step3, b64, max);
           if (f === "missing") return miss("download-failed", "the file could not be fetched");
           if (f === "bad") return miss("download-invalid", "the file failed the type or size check");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
           files[step3.into] = f;
           vars[step3.into] = { file: step3.into, format: f.format, bytes: b64Bytes(f.b64) };
           return "next";
@@ -4492,10 +4695,12 @@
           }
           const method = step3.method === "POST" ? "POST" : "GET";
           const headers = { ...body ? { "Content-Type": "application/json" } : {}, ...step3.headers ?? {} };
-          const res = await driver.fetchData(tab, u.url, method, headers, body, PLAN2_CAPS.fetchBytes);
+          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
+          if (body !== void 0 && (body.length > PLAN2_CAPS.fetchBody || textDenied(body, plan.deny))) return fail(step3, "body-denied", "the body is too big or on the deny list");
+          const res = await driver.fetchData(tab, u.url, method, headers, body, PLAN2_CAPS.fetchBytes, plan.hosts);
           if (!res) return fail(step3, elseCode(step3, "fetch-failed"), "request failed");
           if (res.status < 200 || res.status >= 300) return fail(step3, elseCode(step3, "fetch-failed"), `status ${res.status}`);
-          if (res.text.length > PLAN2_CAPS.fetchBytes) return fail(step3, "fetch-too-big");
+          if (res.tooBig || res.text.length > PLAN2_CAPS.fetchBytes) return fail(step3, "fetch-too-big");
           let out = res.text;
           if (step3.as !== "text") {
             let parsed;
@@ -4511,8 +4716,9 @@
               out = picked;
             }
           }
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
           vars[step3.into] = out;
-          origin[step3.into] = u.host;
+          origin[step3.into] = [u.host];
           return "next";
         }
         case "set": {
@@ -4520,9 +4726,15 @@
           if (typeof v === "string") {
             const r = resolve(v);
             if (!r) return fail(step3, "bad-value", "value did not resolve");
+            if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
             vars[step3.into] = r.value;
-            if (r.origins[0]) origin[step3.into] = r.origins[0];
-          } else vars[step3.into] = v;
+            if (r.origins.length) origin[step3.into] = [...new Set(r.origins)];
+            else delete origin[step3.into];
+          } else {
+            if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+            vars[step3.into] = v;
+            delete origin[step3.into];
+          }
           return "next";
         }
         case "if": {
@@ -4531,11 +4743,13 @@
         }
         case "each": {
           const src = lookupPath(vars, step3.in);
-          const list = Array.isArray(src) ? src.slice(0, Math.min(step3.max, PLAN2_CAPS.each)) : [];
+          const list2 = Array.isArray(src) ? src.slice(0, Math.min(step3.max, PLAN2_CAPS.each)) : [];
           const o = origin[step3.in.split(".")[0]];
-          for (const item of list) {
+          if (inputNames.has(step3.as)) return fail(step3, "name-clash", "a step may not write an input name");
+          for (const item of list2) {
             vars[step3.as] = item;
             if (o) origin[step3.as] = o;
+            else delete origin[step3.as];
             const f = await runBlock(step3.steps);
             if (f === "break") break;
             if (f !== "next") return f;
@@ -4566,6 +4780,7 @@
             } catch {
               return fail(step3, "bad-value", "data did not resolve");
             }
+            if (JSON.stringify(data).length > PLAN2_CAPS.postData) return fail(step3, "post-too-big", "data is too big");
           }
           let body = data;
           if (to === "result") {
@@ -4619,7 +4834,8 @@
   }
 
   // src/lib/plan2Page.ts
-  function p2Probe(cond3) {
+  function p2Probe(cond3, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return false;
     const rx3 = (src) => {
       try {
         return new RegExp(src, "i");
@@ -4653,7 +4869,8 @@
     }
     return false;
   }
-  function p2Click(spec, deny, click = false) {
+  function p2Click(spec, deny, click, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return { status: "none" };
     const rx3 = (src) => {
       try {
         return src ? new RegExp(src, "i") : null;
@@ -4669,6 +4886,38 @@
       }
     };
     const label = (e) => (e.value || e.textContent || "").trim();
+    const nameOf = (e) => {
+      const parts2 = [];
+      let n = 0;
+      const add = (t) => {
+        if (t) {
+          parts2.push(t);
+          n += t.length;
+        }
+      };
+      const walk = (x2, depth) => {
+        if (depth > 25 || n > 4e3) return;
+        if (x2.nodeType === 3) {
+          add(x2.textContent);
+          return;
+        }
+        if (x2.nodeType !== 1) return;
+        const el2 = x2;
+        for (const a of ["aria-label", "title", "alt", "value"]) add(el2.getAttribute(a));
+        const iv = el2.value;
+        if (typeof iv === "string") add(iv);
+        const sr = el2.shadowRoot;
+        if (sr) for (const c of Array.from(sr.childNodes)) walk(c, depth + 1);
+        for (const c of Array.from(el2.childNodes)) walk(c, depth + 1);
+      };
+      walk(e, 0);
+      for (const id of (e.getAttribute("aria-labelledby") ?? "").split(/\s+/)) {
+        const t = id ? document.getElementById(id) : null;
+        if (t) walk(t, 0);
+      }
+      return parts2.join(" ").replace(/\s+/g, " ").trim();
+    };
+    const CLICKABLE = 'button, a[href], [role="button"], input[type="button"], input[type="submit"], input[type="image"], input[type="reset"], summary, [onclick]';
     const denyRe = rx3(deny);
     const all = qa('button, a, [role="button"], input[type="button"], input[type="submit"], summary');
     let el = qa(spec.selector)[0] ?? null;
@@ -4681,17 +4930,46 @@
       if (re) el = all.find((e) => re.test(label(e))) ?? null;
     }
     if (!el || el.disabled) return { status: "none" };
-    const text = `${label(el)} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""}`;
-    if (!denyRe || denyRe.test(text)) return { status: "denied" };
+    if (!denyRe) return { status: "denied" };
+    const bad3 = (e) => {
+      if (!e) return false;
+      const t = nameOf(e);
+      return !t || denyRe.test(t);
+    };
+    if (bad3(el) || bad3(el.closest(CLICKABLE))) return { status: "denied" };
     if (click) {
       el.click();
       return { status: "ok" };
     }
     el.scrollIntoView({ block: "center", inline: "center" });
     const r = el.getBoundingClientRect();
-    return { status: "ok", x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    const x = Math.round(r.left + r.width / 2);
+    const y = Math.round(r.top + r.height / 2);
+    if (typeof document.elementFromPoint === "function") {
+      let hit = document.elementFromPoint(x, y);
+      for (let i = 0; hit && i < 10; i++) {
+        const sr = hit.shadowRoot;
+        const inner = sr && typeof sr.elementFromPoint === "function" ? sr.elementFromPoint(x, y) : null;
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      if (!hit) return { status: "none" };
+      const hitClick = hit.closest(CLICKABLE);
+      if (bad3(hit) || bad3(hitClick)) return { status: "denied" };
+      const inside = (outer, inner) => {
+        let n = inner;
+        for (let i = 0; n && i < 200; i++) {
+          if (n === outer) return true;
+          n = n.parentNode ?? n.host ?? null;
+        }
+        return false;
+      };
+      if (!inside(el, hit) && !(hitClick && inside(el, hitClick))) return { status: "none" };
+    }
+    return { status: "ok", x, y };
   }
-  function p2Fill(selector, value, submit, deny) {
+  function p2Fill(selector, value, submit, deny, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return "none";
     let input2 = null;
     try {
       input2 = document.querySelector(selector);
@@ -4702,7 +4980,62 @@
     const type = (input2.getAttribute("type") ?? "").toLowerCase();
     const ac = (input2.getAttribute("autocomplete") ?? "").toLowerCase();
     const nm = `${input2.getAttribute("name") ?? ""} ${input2.id ?? ""}`.toLowerCase();
-    if (type === "password" || /(^|\s)cc-/.test(ac) || /(card.?n(um|o)|cc.?num|cvv|cvc|security.?code)/.test(nm)) return "denied";
+    if (type === "password" || /(^|\s)cc-/.test(ac) || /(card.?n(um|o)|cc.?num|cvv|cvc|cvn|security.?code|verification.?(num|code)|credit.?card|card.?(ver|code|exp|holder))/.test(nm)) return "denied";
+    let denyRe = null;
+    try {
+      denyRe = new RegExp(deny, "i");
+    } catch {
+      denyRe = null;
+    }
+    const form = input2.closest("form");
+    const nameOf = (e) => {
+      const parts2 = [];
+      let n = 0;
+      const add = (t) => {
+        if (t) {
+          parts2.push(t);
+          n += t.length;
+        }
+      };
+      const walk = (x, depth) => {
+        if (depth > 25 || n > 4e3) return;
+        if (x.nodeType === 3) {
+          add(x.textContent);
+          return;
+        }
+        if (x.nodeType !== 1) return;
+        const el = x;
+        for (const a of ["aria-label", "title", "alt", "value"]) add(el.getAttribute(a));
+        const iv = el.value;
+        if (typeof iv === "string") add(iv);
+        const sr = el.shadowRoot;
+        if (sr) for (const c of Array.from(sr.childNodes)) walk(c, depth + 1);
+        for (const c of Array.from(el.childNodes)) walk(c, depth + 1);
+      };
+      walk(e, 0);
+      for (const id of (e.getAttribute("aria-labelledby") ?? "").split(/\s+/)) {
+        const t = id ? document.getElementById(id) : null;
+        if (t) walk(t, 0);
+      }
+      return parts2.join(" ").replace(/\s+/g, " ").trim();
+    };
+    if (submit && form) {
+      if (!denyRe) return "denied";
+      const subs = Array.from(form.querySelectorAll('button, input[type="submit"], input[type="image"]')).filter((b) => b.tagName === "INPUT" || ["", "submit"].includes((b.getAttribute("type") ?? "").toLowerCase()));
+      for (const b of subs) {
+        const t = nameOf(b);
+        if (!t || denyRe.test(t)) return "denied";
+      }
+      if (!subs.length) {
+        let action = form.getAttribute("action") ?? "";
+        try {
+          action = decodeURIComponent(action);
+        } catch {
+        }
+        const t = `${nameOf(form)} ${form.id ?? ""} ${form.getAttribute("name") ?? ""} ${action}`.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_/.=&?:+%]+/g, " ");
+        if (denyRe.test(t)) return "denied";
+      }
+    }
     const proto = input2.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
     input2.focus();
@@ -4711,21 +5044,13 @@
     for (const t of ["input", "keyup", "change"]) input2.dispatchEvent(new Event(t, { bubbles: true }));
     input2.blur();
     if (!submit) return "ok";
-    let denyRe = null;
-    try {
-      denyRe = new RegExp(deny, "i");
-    } catch {
-      denyRe = null;
-    }
-    const form = input2.closest("form");
     const btn = form?.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
-    if (btn) {
-      if (!denyRe || denyRe.test((btn.value || btn.textContent || "").trim())) return "denied";
-      btn.click();
-    } else form?.requestSubmit();
+    if (btn) btn.click();
+    else form?.requestSubmit();
     return "ok";
   }
-  function p2Select(selector, value) {
+  function p2Select(selector, value, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return false;
     let el = null;
     try {
       el = document.querySelector(selector);
@@ -4744,7 +5069,8 @@
     for (const t of ["input", "change"]) el.dispatchEvent(new Event(t, { bubbles: true }));
     return true;
   }
-  function p2Key(key, selector) {
+  function p2Key(key, selector, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return false;
     let el = null;
     try {
       el = selector ? document.querySelector(selector) : document.activeElement ?? document.body;
@@ -4756,7 +5082,8 @@
     for (const type of ["keydown", "keypress", "keyup"]) el.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true }));
     return true;
   }
-  function p2Scroll(to) {
+  function p2Scroll(to, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return false;
     if (to === "top") {
       window.scrollTo(0, 0);
       return true;
@@ -4775,7 +5102,8 @@
     el.scrollIntoView({ block: "center" });
     return true;
   }
-  function p2Read(spec) {
+  function p2Read(spec, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return null;
     const qa = (root, sel) => {
       try {
         return Array.from(root.querySelectorAll(sel));
@@ -4785,6 +5113,12 @@
     };
     if (spec.url) return location.href;
     const pageText2 = (document.body?.innerText ?? "").slice(0, 1e5);
+    const secret = (e) => {
+      const t = (e.getAttribute("type") ?? "").toLowerCase();
+      const ac = (e.getAttribute("autocomplete") ?? "").toLowerCase();
+      const nm = `${e.getAttribute("name") ?? ""} ${e.id ?? ""}`.toLowerCase();
+      return t === "password" || /(^|\s)cc-/.test(ac) || /(card.?n(um|o)|cc.?num|cvv|cvc|cvn|security.?code|verification.?(num|code)|credit.?card|card.?(ver|code|exp|holder))/.test(nm);
+    };
     const one = (f, root) => {
       let base;
       if (f.selector !== void 0) {
@@ -4793,10 +5127,11 @@
         const a = f.attr ?? "text";
         if (a === "text") base = (el.innerText ?? el.textContent ?? "").trim();
         else if (a === "href" || a === "src") base = (el[a] || el.getAttribute(a)) ?? null;
-        else if (a === "value") base = el.value ?? el.getAttribute("value");
+        else if (a === "value") base = secret(el) ? null : el.value ?? el.getAttribute("value");
         else base = el.getAttribute(a);
       } else if (root) {
         const a = f.attr;
+        if (a === "value" && secret(root)) return null;
         base = a && a !== "text" ? a === "href" || a === "src" ? root[a] || root.getAttribute(a) : root.getAttribute(a) : (root.innerText ?? root.textContent ?? "").trim();
       } else base = pageText2;
       if (base == null) return null;
@@ -4824,7 +5159,8 @@
     }
     return fieldsOf(spec.fields ?? {}, null);
   }
-  function p2FindImage(spec) {
+  function p2FindImage(spec, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return null;
     const rx3 = (src2) => {
       try {
         return src2 ? new RegExp(src2, "i") : null;
@@ -4854,6 +5190,96 @@
     const m = /^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/.exec(src);
     if (m) return { b64: m[1] };
     return /^https:\/\//.test(src) ? { url: src } : null;
+  }
+
+  // src/lib/plan2Net.ts
+  async function readCapped(r, maxBytes) {
+    const declared = Number(r.headers.get("content-length") ?? 0);
+    if (declared > maxBytes) {
+      try {
+        await r.body?.cancel();
+      } catch {
+      }
+      return { bytes: new Uint8Array(0), tooBig: true };
+    }
+    if (!r.body) {
+      const all = new Uint8Array(await r.arrayBuffer());
+      return all.length > maxBytes ? { bytes: all.subarray(0, maxBytes + 1), tooBig: true } : { bytes: all, tooBig: false };
+    }
+    const reader = r.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      chunks.push(value);
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+        }
+        break;
+      }
+    }
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const c of chunks) {
+      out.set(c, at);
+      at += c.byteLength;
+    }
+    return total > maxBytes ? { bytes: out.subarray(0, maxBytes + 1), tooBig: true } : { bytes: out, tooBig: false };
+  }
+  function toB64(b) {
+    let s = "";
+    for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
+    return btoa(s);
+  }
+  async function fetchBytesChecked(f, url, credentials, maxBytes, hosts, trackerHost) {
+    try {
+      const r = await f(url, { credentials: credentials ? "include" : "omit", redirect: "follow" });
+      if (!r.ok) return null;
+      if (!urlOnHosts(r.url || url, hosts, trackerHost)) {
+        try {
+          await r.body?.cancel();
+        } catch {
+        }
+        return null;
+      }
+      const got = await readCapped(r, maxBytes);
+      return got.tooBig ? null : toB64(got.bytes);
+    } catch {
+      return null;
+    }
+  }
+  async function fetchDataChecked(f, url, method, headers, body, maxBytes, hosts, trackerHost) {
+    try {
+      const r = await f(url, { method, headers, body, credentials: "include", redirect: method === "POST" ? "manual" : "follow" });
+      if (r.type === "opaqueredirect" || method === "POST" && r.status >= 300 && r.status < 400) {
+        try {
+          await r.body?.cancel();
+        } catch {
+        }
+        return null;
+      }
+      if (!urlOnHosts(r.url || url, hosts, trackerHost)) {
+        try {
+          await r.body?.cancel();
+        } catch {
+        }
+        return null;
+      }
+      const got = await readCapped(r, maxBytes);
+      return { status: r.status, text: new TextDecoder().decode(got.bytes), ...got.tooBig ? { tooBig: true } : {} };
+    } catch {
+      return null;
+    }
+  }
+  function downloadMatches(d, hosts, trackerHost, sinceMs) {
+    const url = d.finalUrl || d.url || "";
+    if (!urlOnHosts(url, hosts, trackerHost)) return false;
+    const t = d.startTime ? Date.parse(d.startTime) : NaN;
+    return Number.isNaN(t) ? true : t >= sinceMs - 2e3;
   }
 
   // src/lib/returnLabel.ts
@@ -4962,13 +5388,13 @@
   function findReturnTracking(text) {
     return UPS.exec(text)?.[0];
   }
-  function buildReturnLabelBody(plan, parts, returnTracking) {
+  function buildReturnLabelBody(plan, parts2, returnTracking) {
     return {
       orderId: plan.orderId,
       store: "amazon",
       rmaId: plan.rmaId,
       ...returnTracking ? { returnTracking } : {},
-      parts: parts.slice(0, MAX_PARTS).map((p) => ({ role: p.role, data: p.data }))
+      parts: parts2.slice(0, MAX_PARTS).map((p) => ({ role: p.role, data: p.data }))
     };
   }
   function parseReturnLabelAnswer(status, body) {
@@ -5011,20 +5437,22 @@
 
   // src/background/plan2Driver.ts
   var KEEPALIVE_MS5 = 2e4;
-  function toB64(buf) {
-    const b = new Uint8Array(buf);
-    let s = "";
-    for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
-    return btoa(s);
-  }
-  function chromeDriver2(base, headers, doFetch = fetch) {
+  function chromeDriver2(base, headers, doFetch = fetch, hosts = [], trackerHost = "") {
     const keep = setInterval(() => {
       chrome.runtime.getPlatformInfo().catch(() => {
       });
     }, KEEPALIVE_MS5);
     const opened = /* @__PURE__ */ new Set();
+    const onTab = (t) => {
+      if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) opened.add(t.id);
+    };
+    try {
+      chrome.tabs.onCreated?.addListener(onTab);
+    } catch {
+    }
+    const net = fetch;
     const run = async (tabId, func, args, allFrames = false) => {
-      const res = await chrome.scripting.executeScript({ target: { tabId, ...allFrames ? { allFrames: true } : {} }, func, args });
+      const res = await chrome.scripting.executeScript({ target: { tabId, ...allFrames ? { allFrames: true } : {} }, func, args: [...args, hosts] });
       return res.map((r) => r.result).filter((r) => r != null);
     };
     const one = async (tabId, func, args) => (await run(tabId, func, args))[0] ?? null;
@@ -5045,6 +5473,7 @@
           return "";
         }
       },
+      tabCount: () => opened.size,
       async probe(tab, cond3, allFrames) {
         return (await run(tab, p2Probe, [cond3], allFrames)).some(Boolean);
       },
@@ -5063,7 +5492,7 @@
         return !!await one(tab, p2Select, [selector, value]);
       },
       async key(tab, key, selector) {
-        return !!await one(tab, p2Key, [key, selector]);
+        return !!await one(tab, p2Key, [key, selector ?? null]);
       },
       async scroll(tab, to) {
         return !!await one(tab, p2Scroll, [to]);
@@ -5073,24 +5502,14 @@
         return rs.length ? mergeReads(spec, rs) : null;
       },
       findImage: (tab, spec) => one(tab, p2FindImage, [spec]),
-      async fetchBytes(_tab, url, credentials, maxBytes) {
-        try {
-          const r = await fetch(url, { credentials: credentials ? "include" : "omit", redirect: "follow" });
-          if (!r.ok) return null;
-          const len = Number(r.headers.get("content-length") ?? 0);
-          if (len > maxBytes) return null;
-          const buf = await r.arrayBuffer();
-          return buf.byteLength > maxBytes ? null : toB64(buf);
-        } catch {
-          return null;
-        }
-      },
+      fetchBytes: (_tab, url, credentials, maxBytes, allowed) => fetchBytesChecked(net, url, credentials, maxBytes, allowed, trackerHost),
       pdf: (tab) => printPagePdf(tab),
       async captureDownload(tab, spec, deny, timeoutMs) {
         if (!chrome.downloads?.onCreated) return "nodownload";
         let item = null;
+        const since = Date.now();
         const onCreated = (d) => {
-          item ?? (item = d);
+          if (!item && downloadMatches(d, hosts, trackerHost, since)) item = d;
         };
         chrome.downloads.onCreated.addListener(onCreated);
         try {
@@ -5112,21 +5531,17 @@
           chrome.downloads.onCreated.removeListener(onCreated);
         }
       },
-      async fetchData(_tab, url, method, hdrs, body, maxBytes) {
-        try {
-          const r = await fetch(url, { method, headers: hdrs, body, credentials: "include" });
-          const text = await r.text();
-          return { status: r.status, text: text.length > maxBytes ? text.slice(0, maxBytes + 1) : text };
-        } catch {
-          return null;
-        }
-      },
+      fetchData: (_tab, url, method, hdrs, body, maxBytes, allowed) => fetchDataChecked(net, url, method, hdrs, body, maxBytes, allowed, trackerHost),
       async post(path, body) {
         const r = await doFetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
         return r.ok;
       },
       async closeAll() {
         clearInterval(keep);
+        try {
+          chrome.tabs.onCreated?.removeListener(onTab);
+        } catch {
+        }
         for (const id of opened) {
           await detachRealClick(id);
           await chrome.tabs.remove(id).catch(() => {
@@ -5140,18 +5555,12 @@
   }
 
   // src/background/plan2Command.ts
-  var running3 = false;
-  function plan2RunActive() {
-    return running3;
-  }
+  var claimPlan2Run = claimPlanRun;
+  var releasePlan2Run = releasePlanRun;
   async function lookupPlan(name2) {
-    const sel = await selectPlans();
-    for (const f of [sel.file, BUNDLED_PLANS]) {
-      const p = f?.plans2?.[name2];
-      if (f && p) return { kind: "plan", name: name2, plan: p, version: f.version };
-      const why = f?.unavailable?.[name2];
-      if (why && f === sel.file) return { kind: "unavailable", name: name2, reason: why };
-    }
+    const got = pickPlan(await selectPlans(), name2);
+    if (got.kind === "plan") return { kind: "plan", name: name2, plan: got.plan, version: got.version };
+    if (got.kind === "unavailable") return { kind: "unavailable", name: name2, reason: got.reason };
     return { kind: "unknown", name: name2 };
   }
   async function mappedPlanFor(type, payload) {
@@ -5168,29 +5577,28 @@
     }
     return checkInputs(found.plan, p).ok ? name2 : null;
   }
-  async function runPlanCommand(base, headers, name2, inputs, commandId, doFetch = fetch) {
+  async function runPlanCommand(base, headers, name2, inputs, commandId, doFetch = fetch, claimed = false) {
     const failed = (error) => ({ status: "failed", result: { error, plan: name2, interpreter: INTERPRETER_VERSION } });
-    if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(name2)) return failed("bad plan name");
-    const found = await lookupPlan(name2);
-    if (found.kind === "unknown") return failed("unknown plan");
-    if (found.kind === "unavailable") return failed(/^needs /.test(found.reason) ? `extension too old for plan ${name2}` : `plan ${name2} is unavailable: ${found.reason}`.slice(0, 200));
-    let trackerHost = "";
+    if (!claimed && !claimPlanRun()) return failed("run-busy");
     try {
-      trackerHost = new URL(base).hostname.toLowerCase();
-    } catch {
-    }
-    const chk = checkInputs(found.plan, inputs, trackerHost);
-    if (!chk.ok) return failed(chk.detail);
-    if (running3) return failed("run-busy");
-    running3 = true;
-    try {
-      const rep = await runPlan2(name2, found.plan, found.version, chromeDriver2(base, headers, doFetch), chk.values, { commandId, trackerHost });
+      if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(name2)) return failed("bad plan name");
+      const found = await lookupPlan(name2);
+      if (found.kind === "unknown") return failed("unknown plan");
+      if (found.kind === "unavailable") return failed(/^needs /.test(found.reason) ? `extension too old for plan ${name2}` : `plan ${name2} is unavailable: ${found.reason}`.slice(0, 200));
+      let trackerHost = "";
+      try {
+        trackerHost = new URL(base).hostname.toLowerCase();
+      } catch {
+      }
+      const chk = checkInputs(found.plan, inputs, trackerHost);
+      if (!chk.ok) return failed(chk.detail);
+      const rep = await runPlan2(name2, found.plan, found.version, chromeDriver2(base, headers, doFetch, found.plan.hosts, trackerHost), chk.values, { commandId, trackerHost });
       const f = rep.result.failure;
       return { status: rep.status, result: rep.status === "done" ? { ...rep.result } : { error: f ? `${f.code} at ${f.stepId}` : "failed", ...rep.result } };
     } catch {
       return failed("error");
     } finally {
-      running3 = false;
+      if (!claimed) releasePlanRun();
     }
   }
 
@@ -5218,9 +5626,9 @@
   var WAIT_MS2 = 3e4;
   var KEEPALIVE_MS6 = 2e4;
   var sleep6 = (ms) => new Promise((r) => setTimeout(r, ms));
-  var running4 = false;
+  var running3 = false;
   function returnLabelRunActive() {
-    return running4;
+    return running3;
   }
   function readPage2() {
     const imgs = Array.from(document.images).map((i) => ({ alt: i.alt || "", src: i.currentSrc || i.src || "" }));
@@ -5238,8 +5646,8 @@
     return bytes;
   }
   async function runReturnLabel(base, headers, plan) {
-    if (running4) return { status: "failed", error: "another return label run is active" };
-    running4 = true;
+    if (running3) return { status: "failed", error: "another return label run is active" };
+    running3 = true;
     const keep = setInterval(() => {
       chrome.runtime.getPlatformInfo().catch(() => {
       });
@@ -5272,17 +5680,17 @@
         }
         return { status: "failed", error: signedOut ? "signed out of Amazon" : "label image not found" };
       }
-      const parts = [];
+      const parts2 = [];
       let pagePdf;
       if (format === "qr") {
         try {
-          parts.push({ role: "qr", data: toBase64(await fetchBytes("qr", found.qr)) });
+          parts2.push({ role: "qr", data: toBase64(await fetchBytes("qr", found.qr)) });
         } catch (e) {
           return { status: "failed", error: String(e instanceof Error ? e.message : "qr fetch failed").slice(0, 60) };
         }
         const pdf = await printPagePdf(tabId);
         pagePdf = pdf != null;
-        if (pdf) parts.push({ role: "page", data: pdf });
+        if (pdf) parts2.push({ role: "page", data: pdf });
       }
       for (const role of format === "qr" ? [] : ["label", "slip", "hazmat"]) {
         const src = found[role];
@@ -5291,14 +5699,14 @@
           continue;
         }
         try {
-          parts.push({ role, data: toBase64(await fetchBytes(role, src)) });
+          parts2.push({ role, data: toBase64(await fetchBytes(role, src)) });
         } catch (e) {
           if (role === "label") return { status: "failed", error: String(e instanceof Error ? e.message : "label fetch failed").slice(0, 60) };
           console.log("[return-label] skipped", role);
         }
       }
-      console.log("[return-label] parts", parts.map((p) => p.role).join(","));
-      const body = buildReturnLabelBody(plan, parts, findReturnTracking(text));
+      console.log("[return-label] parts", parts2.map((p) => p.role).join(","));
+      const body = buildReturnLabelBody(plan, parts2, findReturnTracking(text));
       const r = await fetch(`${base}/api/extension/return-label`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
       let answer = null;
       try {
@@ -5306,12 +5714,12 @@
       } catch {
       }
       const report = parseReturnLabelAnswer(r.status, answer);
-      return report.status === "done" ? { status: "done", result: { ...report.result, parts: parts.length, ...format === "qr" ? { format: "qr", pagePdf, ...pagePdf ? {} : { note: "page PDF skipped" } } : {} } } : report;
+      return report.status === "done" ? { status: "done", result: { ...report.result, parts: parts2.length, ...format === "qr" ? { format: "qr", pagePdf, ...pagePdf ? {} : { note: "page PDF skipped" } } : {} } } : report;
     } catch (e) {
       return { status: "failed", error: `error ${e instanceof Error && e.name ? e.name : typeof e}`.slice(0, 60) };
     } finally {
       clearInterval(keep);
-      running4 = false;
+      running3 = false;
       if (tabId != null) await chrome.tabs.remove(tabId).catch(() => {
       });
     }
@@ -5497,8 +5905,10 @@
     await rememberRunTab2(tab.id);
     return tab.id;
   }
-  function closeTab(tabId) {
-    if (tabId != null) chrome.tabs.remove(tabId).catch(() => {
+  async function closeTab(tabId) {
+    if (tabId == null) return;
+    await captureDiag(tabId);
+    chrome.tabs.remove(tabId).catch(() => {
     });
   }
   async function inPage(tabId, func, args = []) {
@@ -5532,8 +5942,8 @@
       if (verdict !== "wait") return verdict;
       await sleep7(pollMs());
     }
-    const last = await look(tabId);
-    return judgeTab(last) === "ready" ? "ready" : judgeDeadline(last);
+    const last2 = await look(tabId);
+    return judgeTab(last2) === "ready" ? "ready" : judgeDeadline(last2);
   }
   var waiting = /* @__PURE__ */ new Map();
   function noteCostcoMessage(tabId, message) {
@@ -5576,7 +5986,7 @@
       return { kind: "error", message: String(e).slice(0, 200) };
     } finally {
       if (tabId != null) waiting.delete(tabId);
-      closeTab(tabId);
+      await closeTab(tabId);
     }
   }
   function readCostcoOrders(orderNumbers) {
@@ -5623,7 +6033,7 @@
     } catch (e) {
       return { kind: "error", message: String(e).slice(0, 200) };
     } finally {
-      closeTab(tabId);
+      await closeTab(tabId);
     }
   }
   async function waitForDetails(tabId, orderNumber) {
@@ -6267,8 +6677,8 @@
       const group = classifyGroup(url);
       if (!group) return;
       const dedupeKey = `${group}:${method}:${url}:${status}`;
-      const last = _recentForwards.get(dedupeKey) ?? 0;
-      if (Date.now() - last < 6e4) return;
+      const last2 = _recentForwards.get(dedupeKey) ?? 0;
+      if (Date.now() - last2 < 6e4) return;
       _recentForwards.set(dedupeKey, Date.now());
       const { trackerUrl, apiKey, extensionSecret, userId } = await Promise.resolve().then(() => (init_storage(), storage_exports)).then((m) => m.getSettings());
       if (!trackerUrl || !userId) return;
@@ -6554,24 +6964,29 @@
         }
         continue;
       }
-      if (cmd.type === "RUN_PLAN" || await mappedPlanFor(cmd.type, cmd.payload).catch(() => null)) {
-        if (plan2RunActive()) continue;
-        let name2 = "";
-        let inputs = {};
+      const mappedPlan = cmd.type === "RUN_PLAN" ? null : await mappedPlanFor(cmd.type, cmd.payload).catch(() => null);
+      if (cmd.type === "RUN_PLAN" || mappedPlan) {
+        if (!claimPlan2Run()) continue;
         try {
-          const p = cmd.payload ? JSON.parse(cmd.payload) : {};
-          if (cmd.type === "RUN_PLAN") {
-            name2 = String(p?.plan ?? "");
-            inputs = p?.inputs ?? {};
-          } else {
-            name2 = await mappedPlanFor(cmd.type, cmd.payload) ?? "";
-            inputs = p;
+          let name2 = "";
+          let inputs = {};
+          try {
+            const p = cmd.payload ? JSON.parse(cmd.payload) : {};
+            if (cmd.type === "RUN_PLAN") {
+              name2 = String(p?.plan ?? "");
+              inputs = p?.inputs ?? {};
+            } else {
+              name2 = mappedPlan ?? "";
+              inputs = p;
+            }
+          } catch {
           }
-        } catch {
+          await patchCommand(base, cmd.id, "running", headers);
+          const out = await runPlanCommand(base, headers, name2, inputs, cmd.id, fetch, true);
+          await patchCommand(base, cmd.id, out.status, headers, out.result);
+        } finally {
+          releasePlan2Run();
         }
-        await patchCommand(base, cmd.id, "running", headers);
-        const out = await runPlanCommand(base, headers, name2, inputs, cmd.id);
-        await patchCommand(base, cmd.id, out.status, headers, out.result);
         continue;
       }
       if (cmd.type === "FETCH_RETURN_LABEL") {
@@ -6637,6 +7052,8 @@
   }
   var takenCostcoIds = /* @__PURE__ */ new Set();
   async function patchCommand(base, id, status, headers, result) {
+    if (status === "running") clearDiag();
+    else if (status === "failed") result = withDiag(result);
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const res = await fetch(`${base}/api/extension/commands/${id}`, {

@@ -802,6 +802,7 @@
                 id: "label",
                 do: "image",
                 altRx: "^\\s*return\\s+mailing\\s+label\\s*$",
+                srcRx: "^https://www\\.amazon\\.com/documents/download/[A-Za-z0-9._-]+/ShipperLabel(?:\\?.*)?$",
                 hosts: [
                   "www.amazon.com"
                 ],
@@ -1090,7 +1091,9 @@
     if (typeof d !== "string" || !STEP_NAMES.includes(d)) return bad(`${w}: unknown step "${String(d).slice(0, 40)}"`);
     ctx.used.add(d);
     const into = (k = "into") => {
-      ctx.vars.add(name(raw[k], `${w}.${k}`));
+      const n = name(raw[k], `${w}.${k}`);
+      if (ctx.inputs.has(n)) bad(`${w}.${k} "${n}" is also an input name`);
+      ctx.vars.add(n);
     };
     const elseCode = () => {
       if ("else" in raw) code(raw.else, `${w}.else`);
@@ -1255,6 +1258,7 @@
         if (!ctx.vars.has(src.split(".")[0]) && !ctx.inputs.has(src.split(".")[0])) bad(`${w}.in names "${src}", which is not set before this step`);
         int(raw.max, `${w}.max`, 1, PLAN2_CAPS.each);
         const as = name(raw.as, `${w}.as`);
+        if (ctx.inputs.has(as)) bad(`${w}.as "${as}" is also an input name`);
         ctx.vars.add(as);
         block(raw.steps, `${w}.steps`, ctx, { each: depth.each + 1, loop: depth.loop + 1 });
         return;
@@ -1405,8 +1409,6 @@
     if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
     const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0 };
     for (const s of raw.steps) step(s, ctx, { each: 0, loop: 0 });
-    const needs = new Set(raw.needs ?? []);
-    void needs;
   }
   function validatePlan2(raw) {
     try {
@@ -1457,7 +1459,11 @@
         /** A fetch step's response text. */
         fetchBytes: 4 * 1024 * 1024,
         /** All files in one result post. */
-        postBytes: 24 * 1024 * 1024
+        postBytes: 24 * 1024 * 1024,
+        /** The text of a post step's data (files are counted apart). */
+        postData: 256 * 1024,
+        /** The JSON body of a fetch step. */
+        fetchBody: 64 * 1024
       };
       DEFAULT_IMAGE_BYTES = 5 * 1024 * 1024;
       PLAN2_ENDPOINTS = { result: "/api/extension/plan-result", egift: "/api/extension/egift" };
