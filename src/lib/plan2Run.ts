@@ -159,8 +159,12 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         while (true) {
           await driver.sleep(poll);
           try { if (await evalCond(step.until)) return 'next'; } catch { /* still loading or navigating */ }
-          if (driver.now() >= until) return fail(step, elseCode(step, 'wait-timeout'));
+          if (driver.now() >= until) return step.optional === true ? 'next' : fail(step, elseCode(step, 'wait-timeout'));
         }
+      }
+      case 'pause': {
+        await driver.sleep(Math.round(step.minMs + Math.random() * (step.maxMs - step.minMs)));
+        return 'next';
       }
       case 'click': {
         if (step.delayMs) await driver.sleep(step.delayMs);

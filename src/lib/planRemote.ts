@@ -6,10 +6,10 @@
 // Values (plan text, keys, signatures) are never logged.
 import { BUNDLED_PLANS, validatePlanFile, type PlanFile } from './stepPlan.ts';
 import { PLAN_PUBLIC_KEY_B64 } from './planKey.ts';
-import { INTERPRETER_VERSION, STEP_NAMES, type Plan2 } from './plan2.ts';
+import { CAPABILITIES, INTERPRETER_VERSION, STEP_NAMES, type Plan2 } from './plan2.ts';
 
 /** Query the tracker gets with each plan fetch: what this interpreter can run (capability negotiation). */
-export const NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(',')}`;
+export const NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(',')}&caps=${CAPABILITIES.join(',')}`;
 
 export const PLAN_STORAGE_KEY = 'remotePlans';
 export const PLAN_STATUS_KEY = 'remotePlansStatus';

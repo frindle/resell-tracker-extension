@@ -1,0 +1,59 @@
+// The shared minimized-window helpers (src/background/pageWindow.ts) on a stubbed chrome. Every value is made up.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { asPage, closePageWindow, forgetPages, openPageWindow, recalledPages, rememberPages } from '../src/background/pageWindow.ts';
+
+function stub(opts: { windowFails?: boolean; noWindows?: boolean } = {}) {
+  const log = { windowOpts: [] as any[], tabOpts: [] as any[], removedWindows: [] as number[], removedTabs: [] as number[], store: {} as Record<string, unknown> };
+  const area = {
+    get: async (k: string) => (k in log.store ? { [k]: log.store[k] } : {}),
+    set: async (o: Record<string, unknown>) => { Object.assign(log.store, o); },
+    remove: async (k: string) => { delete log.store[k]; },
+  };
+  (globalThis as any).chrome = {
+    storage: { session: area, local: area },
+    windows: opts.noWindows ? undefined : {
+      create: async (o: any) => { log.windowOpts.push(o); if (opts.windowFails) throw new Error('No current window'); return { id: 3, tabs: [{ id: 7 }] }; },
+      remove: async (id: number) => { log.removedWindows.push(id); },
+    },
+    tabs: {
+      create: async (o: any) => { log.tabOpts.push(o); return { id: 9 }; },
+      remove: async (id: number) => { log.removedTabs.push(id); },
+    },
+  };
+  return log;
+}
+
+test('a page opens minimized and unfocused in a window of its own, and closing removes the window', async () => {
+  const log = stub();
+  const page = await openPageWindow('https://shop.example.com/a');
+  assert.deepEqual(page, { windowId: 3, tabId: 7 });
+  assert.deepEqual(log.windowOpts, [{ url: 'https://shop.example.com/a', state: 'minimized', focused: false }]);
+  assert.deepEqual(log.tabOpts, []);
+  await closePageWindow(page);
+  assert.deepEqual(log.removedWindows, [3]);
+  assert.deepEqual(log.removedTabs, []);
+});
+
+test('a browser that refuses the window (or has none) gets a background tab, closed as a tab', async () => {
+  for (const o of [{ windowFails: true }, { noWindows: true }]) {
+    const log = stub(o);
+    const page = await openPageWindow('https://shop.example.com/a');
+    assert.deepEqual(page, { tabId: 9 });
+    assert.deepEqual(log.tabOpts, [{ url: 'https://shop.example.com/a', active: false }]);
+    await closePageWindow(page);
+    assert.deepEqual(log.removedTabs, [9]);
+    assert.deepEqual(log.removedWindows, []);
+  }
+});
+
+test('open pages are recorded under a key, read back, and forgotten; stored junk is not trusted', async () => {
+  const log = stub();
+  await rememberPages('planRunPages', [{ tabId: 7, windowId: 3 }]);
+  assert.deepEqual(await recalledPages('planRunPages'), [{ tabId: 7, windowId: 3 }]);
+  await forgetPages('planRunPages');
+  assert.equal(await recalledPages('planRunPages'), undefined);
+  assert.deepEqual(log.store, {});
+  assert.deepEqual(asPage({ tabId: '7', windowId: 3 }), { tabId: undefined, windowId: 3 });
+  assert.deepEqual(asPage(null), { tabId: undefined, windowId: undefined });
+});

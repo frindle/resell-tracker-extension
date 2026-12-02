@@ -1032,12 +1032,13 @@
   function cond(v, where, ctx, depth = 0) {
     if (!isObj(v)) return bad(`${where} must be an object`);
     if (depth > 4) bad(`${where} is nested too deep`);
-    onlyKeys(v, ["exists", "count", "text", "url", "clickable", "var", "any", "all", "not"], where);
+    onlyKeys(v, ["exists", "count", "text", "url", "title", "clickable", "var", "any", "all", "not"], where);
     if (Object.keys(v).length !== 1) bad(`${where} needs exactly one condition`);
     if ("exists" in v) str(v.exists, `${where}.exists`);
     if ("clickable" in v) str(v.clickable, `${where}.clickable`);
     if ("text" in v) rx(v.text, `${where}.text`);
     if ("url" in v) rx(v.url, `${where}.url`);
+    if ("title" in v) rx(v.title, `${where}.title`);
     if ("count" in v) {
       const c = v.count;
       if (!isObj(c)) return bad(`${where}.count must be an object`);
@@ -1111,8 +1112,9 @@
         urlTpl(raw.url, `${w}.url`, ctx);
         return;
       case "wait":
-        onlyKeys(raw, ["id", "do", "until", "timeoutMs", "pollMs", "else"], w);
+        onlyKeys(raw, ["id", "do", "until", "timeoutMs", "pollMs", "optional", "else"], w);
         cond(raw.until, `${w}.until`, ctx);
+        optional();
         if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 100, 3e5);
         if ("pollMs" in raw) int(raw.pollMs, `${w}.pollMs`, 100, 3e4);
         elseCode();
@@ -1296,6 +1298,13 @@
         onlyKeys(raw, ["id", "do", "code"], w);
         code(raw.code, `${w}.code`);
         return;
+      case "pause": {
+        onlyKeys(raw, ["id", "do", "minMs", "maxMs"], w);
+        int(raw.minMs, `${w}.minMs`, 0, 6e4);
+        int(raw.maxMs, `${w}.maxMs`, 0, 6e4);
+        if (raw.maxMs < raw.minMs) bad(`${w}.maxMs is below minMs`);
+        return;
+      }
     }
   }
   function formats(raw, w) {
@@ -1424,7 +1433,7 @@
     "src/lib/plan2.ts"() {
       "use strict";
       import_browser_polyfill_min7 = __toESM(require_browser_polyfill_min(), 1);
-      INTERPRETER_VERSION = 2;
+      INTERPRETER_VERSION = 3;
       STEP_NAMES = [
         "open",
         "navigate",
@@ -1445,9 +1454,10 @@
         "break",
         "stop",
         "post",
-        "fail"
+        "fail",
+        "pause"
       ];
-      CAPABILITIES = ["debugger", "downloads", "allFrames"];
+      CAPABILITIES = ["debugger", "downloads", "allFrames", "pageWindow"];
       PLAN2_CAPS = {
         steps: 800,
         each: 200,
@@ -1875,7 +1885,7 @@
       init_stepPlan();
       init_planKey();
       init_plan2();
-      NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(",")}`;
+      NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(",")}&caps=${CAPABILITIES.join(",")}`;
       PLAN_STATUS_KEY = "remotePlansStatus";
     }
   });

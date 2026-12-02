@@ -7,13 +7,31 @@ import { mergeReads } from '../lib/plan2';
 import { downloadMatches, fetchBytesChecked, fetchDataChecked, type FetchLike } from '../lib/plan2Net';
 import { realClickAt, detachRealClick } from './realClick';
 import { printPagePdf } from './pagePdf';
+import { asPage, closePageWindow, forgetPages, openPageWindow, recalledPages, rememberPages, type OpenPage } from './pageWindow';
+import { planRunHeld } from '../lib/planGate';
 
 const KEEPALIVE_MS = 20_000;
+// The pages a run has open, recorded so a worker the browser restarted mid-run can still close them.
+const PAGES_KEY = 'planRunPages';
+
+/** On worker start: closes the windows and tabs of a plan run the browser cut short. */
+export async function closeOrphanPlanPages(): Promise<void> {
+  if (planRunHeld()) return;
+  try {
+    const rec = await recalledPages(PAGES_KEY);
+    if (!Array.isArray(rec) || planRunHeld()) return;
+    for (const r of rec.slice(0, 20)) await closePageWindow(asPage(r));
+    await forgetPages(PAGES_KEY);
+  } catch { /* best-effort */ }
+}
 
 /** `hosts` are the plan's hosts: every page function gets them and does nothing on another hostname (a frame or a redirect), and fetches must end on them. */
 export function chromeDriver2(base: string, headers: Record<string, string>, doFetch: typeof fetch = fetch, hosts: readonly string[] = [], trackerHost = ''): Driver2 {
   const keep = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, KEEPALIVE_MS);
   const opened = new Set<number>();
+  // The window each opened tab sits in (a tab a page opened itself has none), for closing and for the stored record.
+  const windows = new Map<number, number>();
+  const record = () => rememberPages(PAGES_KEY, [...opened].map((tabId): OpenPage => ({ tabId, windowId: windows.get(tabId) })));
   // A tab a page opens itself (window.open, target=_blank) counts as ours: it is closed with the run and counted against the cap.
   const onTab = (t: chrome.tabs.Tab) => { if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) opened.add(t.id); };
   try { chrome.tabs.onCreated?.addListener(onTab); } catch { /* not available */ }
@@ -26,10 +44,16 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
 
   return {
     async open(url) {
-      const tab = await chrome.tabs.create({ url, active: false });
-      if (tab.id == null) throw new Error('no tab id');
-      opened.add(tab.id);
-      return tab.id;
+      // Every plan page goes in a minimized, unfocused window of its own (a background tab where that fails).
+      const page = await openPageWindow(url);
+      if (page.tabId == null) {
+        await closePageWindow(page);
+        throw new Error('no tab id');
+      }
+      opened.add(page.tabId);
+      if (page.windowId != null) windows.set(page.tabId, page.windowId);
+      await record();
+      return page.tabId;
     },
     async navigate(tab, url) { await chrome.tabs.update(tab, { url }); },
     async host(tab) {
@@ -90,8 +114,10 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
     async closeAll() {
       clearInterval(keep);
       try { chrome.tabs.onCreated?.removeListener(onTab); } catch { /* not available */ }
-      for (const id of opened) { await detachRealClick(id); await chrome.tabs.remove(id).catch(() => {}); }
+      for (const id of opened) { await detachRealClick(id); await closePageWindow({ tabId: id, windowId: windows.get(id) }); }
       opened.clear();
+      windows.clear();
+      await forgetPages(PAGES_KEY);
     },
     sleep: ms => new Promise<void>(r => setTimeout(r, ms)),
     now: () => Date.now(),
