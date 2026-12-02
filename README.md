@@ -41,6 +41,15 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 1.8.1
+
+- **Track Carrier works with no browser window open.** A browser left running with every window closed (a Mac overnight) failed every FedEx and UPS page at once: a plain background tab has nowhere to go, so opening it threw "No current window". Each page now opens in its own minimized, unfocused window (a background tab if the window cannot be made), which is closed when the page is read or on any failure, and closed on worker start if the browser cut a run short.
+- **Error reasons keep their message.** A failure now reads e.g. `fedex error Error: No current window` instead of `fedex error Error`. URLs, query strings, the tracking number and other long numbers are taken out.
+- **FedEx delivered pages are recognised.** FedEx's result page for a delivered package keeps its "Delivered" label hidden, so its visible text had no status word and the run waited 40 seconds and gave up. "Signed for by", "How was your delivery" and "Obtain proof of delivery" now also count as a result shown, whatever words the tracker sends. Needs the tracker that reads that page's delivery date.
+- **No-result pages end the wait.** FedEx's "We can't find that tracking number" (also shown when it refuses a lookup) and "Duplicate results found" pages fail at once with that reason and are not posted.
+- **No more false bot flags.** Words a normal page carries in its footer or banner (`cookie`, `consent`, `privacy choices`, every FedEx page ends with "Your Privacy Choices") only count in the tab title, not the page text.
+- A run where some pages failed and others were read now sends the failed page's diagnostic too.
+
 ### 1.8.0
 
 - **Generic signed plans.** A new merchant, flow or page format is now a signed edit to the tracker's `config/plans.json`, not an extension release. A format-2 plan declares its own `hosts`, typed `inputs` (url on the plan's hosts with an optional path regex, id, text, number) and steps: `open`, `navigate`, `wait`, `click`, `fill`, `select`, `key`, `scroll`, `read` (fields, attributes, lists, the current url), `image`, `pdf`, `fetch`, `download`, `set`, `if`/`else`, `each`, `break`, `stop`, `post` and `fail`. The existing eGift plan format keeps working.

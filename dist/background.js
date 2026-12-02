@@ -506,15 +506,15 @@ product products print pdf qr media store stores package packages delivery deliv
     }
     return false;
   }
-  function initScrapeConfig(store3) {
+  function initScrapeConfig(store4) {
     if (!initPromise) {
-      const s = store3 ?? chromeStore();
+      const s = store4 ?? chromeStore();
       initPromise = (async () => {
         try {
           adoptStored(readStored(await s.get()));
         } catch {
         }
-        if (!store3 && typeof chrome !== "undefined" && chrome.storage?.onChanged) {
+        if (!store4 && typeof chrome !== "undefined" && chrome.storage?.onChanged) {
           chrome.storage.onChanged.addListener((changes, area) => {
             const ch = changes[SCRAPE_STORAGE_KEY];
             if (area !== "local" || !ch) return;
@@ -527,7 +527,7 @@ product products print pdf qr media store stores package packages delivery deliv
     return initPromise;
   }
   async function loadScrapeConfig(tracker, deps2 = {}) {
-    const store3 = deps2.store ?? chromeStore();
+    const store4 = deps2.store ?? chromeStore();
     await initScrapeConfig(deps2.store);
     const now = deps2.now ?? Date.now;
     let updated = false;
@@ -556,7 +556,7 @@ product products print pdf qr media store stores package packages delivery deliv
             adopt(v.config, "remote", etag);
             confirmed = true;
             updated = true;
-            await store3.put({ config: v.config, etag, fetchedAt: now() });
+            await store4.put({ config: v.config, etag, fetchedAt: now() });
           }
         }
       } catch (e) {
@@ -565,7 +565,7 @@ product products print pdf qr media store stores package packages delivery deliv
     }
     if (confirmed) activeSource = "remote";
     try {
-      await store3.putStatus({ version: active.version, source: activeSource, ts: now() });
+      await store4.putStatus({ version: active.version, source: activeSource, ts: now() });
     } catch {
     }
     return { source: activeSource, version: active.version, updated, ...note ? { note } : {} };
@@ -1297,6 +1297,11 @@ product products print pdf qr media store stores package packages delivery deliv
   var GAP_MAX_MS = 15e3;
   var KEEPALIVE_MS2 = 2e4;
   var DEFAULT_STATUS_WORDS = ["delivered", "in transit", "out for delivery", "on the way", "exception", "delivery exception", "label created", "shipment created", "pending", "delayed", "picked up", "arriving"];
+  var RESULT_MARKERS = ["obtain proof of delivery", "how was your delivery", "signed for by"];
+  var NO_RESULT = [
+    { re: /\bwe can.?t find that tracking number\b/i, note: "page says number not found (or lookup refused)" },
+    { re: /\bduplicate results found\b|\bmore than one shipment was found\b/i, note: "page lists several shipments for this number" }
+  ];
   function statusRegex(words) {
     const esc = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     return new RegExp(`\\b(${esc.join("|")})\\b`, "i");
@@ -1332,33 +1337,99 @@ product products print pdf qr media store stores package packages delivery deliv
     return { text: (document.body?.innerText ?? "").slice(0, max) };
   }
   var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  var BLOCK_WORDS = ["access denied", "unusual traffic", "verify you are", "are you a robot", "captcha", "blocked", "forbidden", "cookie", "consent", "privacy choices"];
+  var BOT_WORDS = ["access denied", "unusual traffic", "verify you are", "confirm you are", "are you a robot", "captcha", "forbidden", "you have been blocked"];
+  var TITLE_ONLY_WORDS = ["blocked", "cookie", "consent", "privacy choices"];
   var MAX_NOTE = 200;
-  function looksBlocked(text) {
+  var MAX_REASON = 100;
+  var MAX_ERROR = 80;
+  function looksBlocked(title) {
+    const t = title.toLowerCase();
+    return BOT_WORDS.some((w) => t.includes(w)) || TITLE_ONLY_WORDS.some((w) => t.includes(w));
+  }
+  function looksBlockedPage(text) {
     const t = text.toLowerCase();
-    return BLOCK_WORDS.some((w) => t.includes(w));
+    return BOT_WORDS.some((w) => t.includes(w));
+  }
+  function noResultNote(text) {
+    return NO_RESULT.find((n) => n.re.test(text))?.note ?? null;
   }
   function safeTitle(title, trackingNumber) {
     const t = (title ?? "").split(trackingNumber).join("").replace(/[\r\n\t']+/g, " ").replace(/\s+/g, " ").trim();
     return t.slice(0, 40);
   }
+  function safeError(e, trackingNumber) {
+    const name2 = e instanceof Error && e.name ? e.name : typeof e;
+    const raw = e instanceof Error ? e.message : typeof e === "string" ? e : "";
+    let msg = String(raw ?? "");
+    if (trackingNumber) msg = msg.split(trackingNumber).join("#");
+    msg = msg.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S*/gi, "<url>").replace(/\bwww\.\S+/gi, "<url>").replace(/\S*\?\S*[=&]\S*/g, "<url>").replace(/(?<![a-z0-9])(?=[a-z0-9_-]*\d)[a-z0-9_-]{8,}(?![a-z0-9])/gi, "#").replace(/[\r\n\t"'`]+/g, " ").replace(/\s+/g, " ").trim();
+    return (msg && msg !== name2 ? `${name2}: ${msg}` : name2).slice(0, MAX_ERROR);
+  }
   function joinNotes(notes) {
     return notes.join("; ").slice(0, MAX_NOTE);
+  }
+  var PAGE_KEY = "carrierRunPage";
+  var store2 = () => chrome.storage.session ?? chrome.storage.local;
+  async function rememberPage(page) {
+    try {
+      await store2().set({ [PAGE_KEY]: page });
+    } catch {
+    }
+  }
+  async function closePage(page) {
+    if (page.windowId != null) await chrome.windows.remove(page.windowId).catch(() => {
+    });
+    else if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {
+    });
+    try {
+      await store2().remove(PAGE_KEY);
+    } catch {
+    }
+  }
+  async function closeOrphanCarrierPage() {
+    if (running) return;
+    try {
+      const got = await store2().get(PAGE_KEY);
+      const rec = got?.[PAGE_KEY];
+      if (!rec || running) return;
+      await closePage({
+        windowId: typeof rec.windowId === "number" ? rec.windowId : void 0,
+        tabId: typeof rec.tabId === "number" ? rec.tabId : void 0
+      });
+    } catch {
+    }
+  }
+  async function openPage(url) {
+    try {
+      const win = await chrome.windows.create({ url, state: "minimized", focused: false });
+      if (win?.id != null) return { windowId: win.id, tabId: win.tabs?.[0]?.id };
+    } catch {
+    }
+    const tab = await chrome.tabs.create({ url, active: false });
+    return { tabId: tab?.id };
   }
   async function readWhenReady(tabId, ready, waitMs2, pollMs2) {
     const deadline = Date.now() + waitMs2;
     let blocked = false;
+    let lastNone = null;
     while (Date.now() < deadline) {
       await sleep(pollMs2);
       try {
         const res = await chrome.scripting.executeScript({ target: { tabId }, func: readPage, args: [MAX_TEXT] });
         const text = res[0]?.result?.text ?? "";
-        if (ready.test(text)) return { text, blocked: false };
-        if (looksBlocked(text)) blocked = true;
+        const none = noResultNote(text);
+        if (none) {
+          if (none === lastNone) return { kind: "none", note: none };
+          lastNone = none;
+          continue;
+        }
+        lastNone = null;
+        if (ready.test(text)) return { kind: "ready", text };
+        if (looksBlockedPage(text)) blocked = true;
       } catch {
       }
     }
-    return { text: null, blocked };
+    return { kind: "timeout", blocked };
   }
   async function timeoutReason(tabId, item, blocked) {
     let tab;
@@ -1374,30 +1445,30 @@ product products print pdf qr media store stores package packages delivery deliv
   }
   async function readOne(item, ready, post, opts) {
     const url = pageUrl(item);
-    let tabId;
+    let page = {};
     try {
-      const tab = await chrome.tabs.create({ url, active: false });
-      tabId = tab.id;
+      page = await openPage(url);
+      await rememberPage(page);
+      const tabId = page.tabId;
       if (tabId == null) return { ok: false, reason: `${item.carrier} tab failed to open` };
-      const { text, blocked } = await readWhenReady(tabId, ready, opts.waitMs, opts.pollMs);
-      if (!text) {
+      const read2 = await readWhenReady(tabId, ready, opts.waitMs, opts.pollMs);
+      if (read2.kind === "none") return { ok: false, reason: `${item.carrier} ${read2.note}` };
+      if (read2.kind === "timeout") {
         await captureDiag(tabId);
-        return { ok: false, reason: await timeoutReason(tabId, item, blocked) };
+        return { ok: false, reason: await timeoutReason(tabId, item, read2.blocked) };
       }
-      const r = await post({ carrier: item.carrier, trackingNumber: item.trackingNumber, url, text });
+      const r = await post({ carrier: item.carrier, trackingNumber: item.trackingNumber, url, text: read2.text });
       if (!r.ok) await captureDiag(tabId);
       return r.ok ? { ok: true } : { ok: false, reason: `${item.carrier} tracker answered ${r.status}` };
     } catch (e) {
-      await captureDiag(tabId);
-      const name2 = e instanceof Error && e.name ? e.name : typeof e;
-      return { ok: false, reason: `${item.carrier} error ${name2}`.slice(0, 60) };
+      await captureDiag(page.tabId);
+      return { ok: false, reason: `${item.carrier} error ${safeError(e, item.trackingNumber)}`.slice(0, MAX_REASON) };
     } finally {
-      if (tabId != null) await chrome.tabs.remove(tabId).catch(() => {
-      });
+      await closePage(page);
     }
   }
   async function runCarrierItems(items, post, statusWords = DEFAULT_STATUS_WORDS, opts = {}) {
-    const ready = statusRegex(statusWords.length ? statusWords : DEFAULT_STATUS_WORDS);
+    const ready = statusRegex([...statusWords.length ? statusWords : DEFAULT_STATUS_WORDS, ...RESULT_MARKERS]);
     if (running) return { ok: false, done: 0, failed: items.length, lastNote: "another carrier run is active" };
     running = true;
     const keep = setInterval(() => {
@@ -4347,10 +4418,10 @@ product products print pdf qr media store stores package packages delivery deliv
     if (typeof r.plans !== "string" || typeof r.sig !== "string") return null;
     return { plans: r.plans, sig: r.sig, etag: typeof r.etag === "string" ? r.etag : null, fetchedAt: typeof r.fetchedAt === "number" ? r.fetchedAt : 0 };
   }
-  async function verifiedStored(store3, deps2) {
+  async function verifiedStored(store4, deps2) {
     let raw;
     try {
-      raw = await store3.get();
+      raw = await store4.get();
     } catch {
       return null;
     }
@@ -4369,13 +4440,13 @@ product products print pdf qr media store stores package packages delivery deliv
     return { file: bundled, source: "bundled" };
   }
   async function loadRemotePlans(tracker, deps2 = {}) {
-    const store3 = deps2.store ?? chromeStore2();
+    const store4 = deps2.store ?? chromeStore2();
     const now = deps2.now ?? Date.now;
     const bundled = deps2.bundled === void 0 ? BUNDLED_PLANS : deps2.bundled;
     let code3 = "no-tracker";
     let updated = false;
     try {
-      const current = await verifiedStored(store3, deps2);
+      const current = await verifiedStored(store4, deps2);
       const keyB64 = deps2.publicKeyB64 ?? PLAN_PUBLIC_KEY_B64;
       if (!keyB64) {
         code3 = "no-key";
@@ -4398,7 +4469,7 @@ product products print pdf qr media store stores package packages delivery deliv
           if (!v.ok) code3 = v.code;
           else if (v.file.version < Math.max(bundled?.version ?? 0, current?.file.version ?? 0)) code3 = "older";
           else {
-            await store3.put({ plans: b.plans, sig: b.sig, etag: res.headers.get("ETag"), fetchedAt: now() });
+            await store4.put({ plans: b.plans, sig: b.sig, etag: res.headers.get("ETag"), fetchedAt: now() });
             code3 = "ok";
             updated = true;
           }
@@ -4410,7 +4481,7 @@ product products print pdf qr media store stores package packages delivery deliv
     const sel = await selectPlans(deps2);
     const out = { source: sel.source, version: sel.file?.version ?? 0, code: code3, updated };
     try {
-      await store3.putStatus({ source: out.source, version: out.version, code: code3, ts: now() });
+      await store4.putStatus({ source: out.source, version: out.version, code: code3, ts: now() });
     } catch {
     }
     return out;
@@ -5855,17 +5926,17 @@ product products print pdf qr media store stores package packages delivery deliv
   }
   var RUN_TAB_KEY2 = "costcoRunTab";
   var KEEPALIVE_MS7 = 2e4;
-  var store2 = () => chrome.storage.local;
+  var store3 = () => chrome.storage.local;
   async function rememberRunTab2(tabId) {
     const rec = { commandId: currentCommandId, tabId, startedAt: Date.now() };
     try {
-      await store2().set({ [RUN_TAB_KEY2]: rec });
+      await store3().set({ [RUN_TAB_KEY2]: rec });
     } catch {
     }
   }
   async function forgetRunTab2() {
     try {
-      await store2().remove(RUN_TAB_KEY2);
+      await store3().remove(RUN_TAB_KEY2);
     } catch {
     }
   }
@@ -5883,10 +5954,10 @@ product products print pdf qr media store stores package packages delivery deliv
   }
   async function closeOrphanCostcoTab() {
     try {
-      const got = await store2().get(RUN_TAB_KEY2);
+      const got = await store3().get(RUN_TAB_KEY2);
       const rec = got[RUN_TAB_KEY2];
       if (!rec) return null;
-      await store2().remove(RUN_TAB_KEY2);
+      await store3().remove(RUN_TAB_KEY2);
       if (typeof rec.tabId === "number") {
         const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
         if (tab && isCostcoUrl(tab.url)) await chrome.tabs.remove(rec.tabId).catch(() => {
@@ -6050,11 +6121,11 @@ product products print pdf qr media store stores package packages delivery deliv
   // src/lib/pairing.ts
   var PAIRING_KEY = "pendingPairing";
   var PAIRING_TTL_MS = 9.5 * 6e4;
-  async function stepPairing(store3, save, fetchImpl, now) {
-    const p = await store3.get();
+  async function stepPairing(store4, save, fetchImpl, now) {
+    const p = await store4.get();
     if (!p) return { state: "none" };
     if (now >= p.expiresAt) {
-      await store3.clear(p.code);
+      await store4.clear(p.code);
       return { state: "expired" };
     }
     let res;
@@ -6068,7 +6139,7 @@ product products print pdf qr media store stores package packages delivery deliv
       return { state: "error", message: "Could not reach the tracker." };
     }
     if (res.status === 404) {
-      await store3.clear(p.code);
+      await store4.clear(p.code);
       return { state: "unknown" };
     }
     if (!res.ok) return { state: "error", message: `Pairing check failed (HTTP ${res.status}).` };
@@ -6079,7 +6150,7 @@ product products print pdf qr media store stores package packages delivery deliv
     }
     const userName = typeof body.userName === "string" ? body.userName : "";
     await save({ secret: body.secret, userId: String(body.userId), userName });
-    await store3.clear(p.code);
+    await store4.clear(p.code);
     return { state: "paired", userName };
   }
   function localPairingStore() {
@@ -6958,7 +7029,7 @@ product products print pdf qr media store stores package packages delivery deliv
             return { ok: r.ok, status: r.status };
           };
           const out = await runCarrierItems(plan.items, post, plan.statusWords);
-          await patchCommand(base, cmd.id, out.ok ? "done" : "failed", headers, out.ok ? out : { ...out, error: `no page could be read (${out.failed}/${out.done + out.failed}): ${out.lastNote}`.slice(0, 200) });
+          await patchCommand(base, cmd.id, out.ok ? "done" : "failed", headers, out.ok ? out.failed ? withDiag(out) : out : { ...out, error: `no page could be read (${out.failed}/${out.done + out.failed}): ${out.lastNote}`.slice(0, 200) });
         } catch (e) {
           await patchCommand(base, cmd.id, "failed", headers, { error: String(e) });
         }
@@ -7231,6 +7302,7 @@ product products print pdf qr media store stores package packages delivery deliv
     return res.json();
   }
   closeOrphanRunTab();
+  closeOrphanCarrierPage();
   closeOrphanCostcoTab().then(async (commandId) => {
     if (commandId == null) return;
     const { trackerUrl, apiKey, extensionSecret, userId } = await Promise.resolve().then(() => (init_storage(), storage_exports)).then((m) => m.getSettings());
