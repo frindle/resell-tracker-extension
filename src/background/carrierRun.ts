@@ -4,6 +4,7 @@
 // pages. The text is never logged here.
 
 import { captureDiag } from './diagCapture.ts';
+import { asPage, closePageWindow, forgetPages, openPageWindow, recalledPages, rememberPages, type OpenPage } from './pageWindow.ts';
 
 export type CarrierName = 'fedex' | 'ups';
 export type CarrierItem = { carrier: CarrierName; trackingNumber: string };
@@ -133,50 +134,25 @@ export function joinNotes(notes: readonly string[]): string {
 export type ReadResult = { ok: true } | { ok: false; reason: string };
 export type PostResult = { ok: boolean; status: number };
 export type CarrierOpts = { waitMs?: number; pollMs?: number; gapMinMs?: number; gapMaxMs?: number };
-type OpenPage = { tabId?: number; windowId?: number };
 type PageRead = { kind: 'ready'; text: string } | { kind: 'none'; note: string } | { kind: 'timeout'; blocked: boolean };
 
 // The open page is recorded so a worker the browser restarted mid-run can still close it.
 const PAGE_KEY = 'carrierRunPage';
-const store = () => chrome.storage.session ?? chrome.storage.local;
-
-async function rememberPage(page: OpenPage): Promise<void> {
-  try { await store().set({ [PAGE_KEY]: page }); } catch { /* best-effort */ }
-}
 
 async function closePage(page: OpenPage): Promise<void> {
-  if (page.windowId != null) await chrome.windows.remove(page.windowId).catch(() => {});
-  else if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {});
-  try { await store().remove(PAGE_KEY); } catch { /* best-effort */ }
+  await closePageWindow(page);
+  await forgetPages(PAGE_KEY);
 }
 
 /** On worker start: closes the window (or tab) of a run the browser cut short. */
 export async function closeOrphanCarrierPage(): Promise<void> {
   if (running) return;
   try {
-    const got = await store().get(PAGE_KEY);
-    const rec = got?.[PAGE_KEY] as OpenPage | undefined;
+    const rec = await recalledPages(PAGE_KEY);
     // A run that started meanwhile has written its own page there.
     if (!rec || running) return;
-    await closePage({
-      windowId: typeof rec.windowId === 'number' ? rec.windowId : undefined,
-      tabId: typeof rec.tabId === 'number' ? rec.tabId : undefined,
-    });
+    await closePage(asPage(rec));
   } catch { /* best-effort */ }
-}
-
-/**
- * Opens the page in a new minimized, unfocused window. A browser left running with every window closed (a Mac
- * overnight) has nowhere to put a plain tab: tabs.create fails at once with "No current window". A new window
- * needs none. A window manager that refuses a minimized window gets a background tab instead.
- */
-async function openPage(url: string): Promise<OpenPage> {
-  try {
-    const win = await chrome.windows.create({ url, state: 'minimized', focused: false });
-    if (win?.id != null) return { windowId: win.id, tabId: win.tabs?.[0]?.id };
-  } catch { /* a background tab below */ }
-  const tab = await chrome.tabs.create({ url, active: false });
-  return { tabId: tab?.id };
 }
 
 async function readWhenReady(tabId: number, ready: RegExp, waitMs: number, pollMs: number): Promise<PageRead> {
@@ -218,8 +194,8 @@ async function readOne(item: CarrierItem, ready: RegExp, post: (body: Record<str
   const url = pageUrl(item);
   let page: OpenPage = {};
   try {
-    page = await openPage(url);
-    await rememberPage(page);
+    page = await openPageWindow(url);
+    await rememberPages(PAGE_KEY, page);
     const tabId = page.tabId;
     if (tabId == null) return { ok: false, reason: `${item.carrier} tab failed to open` };
     const read = await readWhenReady(tabId, ready, opts.waitMs, opts.pollMs);

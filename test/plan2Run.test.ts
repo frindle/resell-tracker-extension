@@ -353,3 +353,33 @@ test('fetch: a body the driver reports as over the cap fails', async () => {
   const d = new Fake({ data: { status: 200, text: 'x', tooBig: true } as never });
   assert.equal((await run(p, d)).result.failure?.code, 'fetch-too-big');
 });
+
+test('pause sleeps a random time inside its bounds; an optional wait that times out lets the plan go on', async () => {
+  const d = new Fake({ conds: () => false });
+  const p = plan([
+    OPEN,
+    { id: 'pa', do: 'pause', minMs: 5000, maxMs: 6000 },
+    { id: 'w', do: 'wait', until: { exists: '#never' }, timeoutMs: 300, pollMs: 100, optional: true },
+    { id: 'i', do: 'if', when: { exists: '#never' }, then: [{ id: 'f1', do: 'fail', code: 'unexpected' }], else: [{ id: 'f2', do: 'fail', code: 'page-timeout' }] },
+  ]);
+  const r = await run(p, d);
+  assert.equal(r.status, 'failed');
+  assert.equal(r.result.failure?.code, 'page-timeout');
+  assert.ok(d.clock >= 5000 + 300, `slept ${d.clock}`);
+  assert.ok(d.clock <= 6000 + 600, `slept ${d.clock}`);
+});
+
+test('a wait without optional still fails on timeout', async () => {
+  const d = new Fake({ conds: () => false });
+  const r = await run(plan([OPEN, { id: 'w', do: 'wait', until: { exists: '#never' }, timeoutMs: 300, pollMs: 100 }]), d);
+  assert.equal(r.status, 'failed');
+  assert.equal(r.result.failure?.code, 'wait-timeout');
+});
+
+test('the title condition reaches the driver probe', async () => {
+  const seen: any[] = [];
+  const d = new Fake({ conds: c => { seen.push(c); return c.title === 'consent|blocked'; } });
+  const r = await run(plan([OPEN, { id: 'i', do: 'if', when: { title: 'consent|blocked' }, then: [{ id: 'f', do: 'fail', code: 'bot-check' }] }]), d);
+  assert.equal(r.status, 'failed');
+  assert.deepEqual(seen, [{ title: 'consent|blocked' }]);
+});

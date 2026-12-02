@@ -18,6 +18,7 @@ export function p2Probe(cond: PageCond, hosts: readonly string[]): boolean {
   }
   if (cond.text !== undefined) { const re = rx(cond.text); return !!re && re.test((document.body?.innerText ?? '').slice(0, 100_000)); }
   if (cond.url !== undefined) { const re = rx(cond.url); return !!re && re.test(location.href); }
+  if (cond.title !== undefined) { const re = rx(cond.title); return !!re && re.test(document.title ?? ''); }
   if (cond.clickable !== undefined) {
     const want = cond.clickable.toLowerCase();
     return qa('button, a, [role="button"], input[type="button"], input[type="submit"], summary')

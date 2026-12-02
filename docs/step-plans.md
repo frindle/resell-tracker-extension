@@ -153,7 +153,7 @@ with plain-HTTP traffic to the tracker, could click Cancel on an Amazon order. T
 A format-2 plan (`"format": 2`) names its own `hosts`, typed `inputs` and `steps`. Hosts come from the
 signed file (manifest `host_permissions` is `https://*/*`), so a new merchant needs no release. The
 steps are `open navigate wait click fill select key scroll read image pdf fetch download set if each
-break stop post fail`. `post` with `to: "result"` sends `{commandId, plan, planVersion, data, files}`
+break stop post fail pause`. `post` with `to: "result"` sends `{commandId, plan, planVersion, data, files}`
 to the tracker's `/api/extension/plan-result`, where a handler keyed by plan name takes over. A plan
 file may map a command type to a plan (`commands: {FETCH_RETURN_LABEL: "amazonReturnLabel"}`); a
 command that cannot run its plan falls back to the built-in runner. `RUN_PLAN` `{plan, inputs}` runs
@@ -164,7 +164,12 @@ place order, buy, pay, checkout, transfer, withdraw, send money, delete, cancel 
 never clicked (a plan may add words, never remove any); no cookie or storage reads; a value read from
 one site is never put in a URL or body for another site; files are checked by magic bytes and size.
 
-Negotiation: the plan fetch carries `interp` and `steps`. A plan with `minInterpreter` or `needs` the
+Interpreter 3 (1.9.0) adds the `pause {minMs, maxMs}` step (a random delay), `optional: true` on `wait` (a timeout
+moves on, so a plan can branch with `if`), the `title` condition (a regex on the tab title) and the `pageWindow`
+capability: every page a plan opens is in a minimized, unfocused window (a background tab where that fails),
+closed with the run and closed on worker start if a run was cut short.
+
+Negotiation: the plan fetch carries `interp`, `steps` and `caps`. A plan with `minInterpreter` or `needs` the
 extension lacks is marked unavailable, not rejected.
 
 ### Add a merchant or flow (no extension release)

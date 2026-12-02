@@ -1288,6 +1288,47 @@ product products print pdf qr media store stores package packages delivery deliv
     return runner.isRunning();
   }
 
+  // src/background/pageWindow.ts
+  var store2 = () => chrome.storage.session ?? chrome.storage.local;
+  async function openPageWindow(url) {
+    try {
+      const win = await chrome.windows.create({ url, state: "minimized", focused: false });
+      if (win?.id != null) return { windowId: win.id, tabId: win.tabs?.[0]?.id };
+    } catch {
+    }
+    const tab = await chrome.tabs.create({ url, active: false });
+    return { tabId: tab?.id };
+  }
+  async function closePageWindow(page) {
+    if (page.windowId != null) await chrome.windows.remove(page.windowId).catch(() => {
+    });
+    else if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {
+    });
+  }
+  async function rememberPages(key, value) {
+    try {
+      await store2().set({ [key]: value });
+    } catch {
+    }
+  }
+  async function forgetPages(key) {
+    try {
+      await store2().remove(key);
+    } catch {
+    }
+  }
+  async function recalledPages(key) {
+    try {
+      return (await store2().get(key))?.[key];
+    } catch {
+      return void 0;
+    }
+  }
+  function asPage(v) {
+    const r = v && typeof v === "object" ? v : {};
+    return { windowId: typeof r.windowId === "number" ? r.windowId : void 0, tabId: typeof r.tabId === "number" ? r.tabId : void 0 };
+  }
+
   // src/background/carrierRun.ts
   var MAX_ITEMS2 = 5;
   var MAX_TEXT = 2e5;
@@ -1369,44 +1410,18 @@ product products print pdf qr media store stores package packages delivery deliv
     return notes.join("; ").slice(0, MAX_NOTE);
   }
   var PAGE_KEY = "carrierRunPage";
-  var store2 = () => chrome.storage.session ?? chrome.storage.local;
-  async function rememberPage(page) {
-    try {
-      await store2().set({ [PAGE_KEY]: page });
-    } catch {
-    }
-  }
   async function closePage(page) {
-    if (page.windowId != null) await chrome.windows.remove(page.windowId).catch(() => {
-    });
-    else if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {
-    });
-    try {
-      await store2().remove(PAGE_KEY);
-    } catch {
-    }
+    await closePageWindow(page);
+    await forgetPages(PAGE_KEY);
   }
   async function closeOrphanCarrierPage() {
     if (running) return;
     try {
-      const got = await store2().get(PAGE_KEY);
-      const rec = got?.[PAGE_KEY];
+      const rec = await recalledPages(PAGE_KEY);
       if (!rec || running) return;
-      await closePage({
-        windowId: typeof rec.windowId === "number" ? rec.windowId : void 0,
-        tabId: typeof rec.tabId === "number" ? rec.tabId : void 0
-      });
+      await closePage(asPage(rec));
     } catch {
     }
-  }
-  async function openPage(url) {
-    try {
-      const win = await chrome.windows.create({ url, state: "minimized", focused: false });
-      if (win?.id != null) return { windowId: win.id, tabId: win.tabs?.[0]?.id };
-    } catch {
-    }
-    const tab = await chrome.tabs.create({ url, active: false });
-    return { tabId: tab?.id };
   }
   async function readWhenReady(tabId, ready, waitMs2, pollMs2) {
     const deadline = Date.now() + waitMs2;
@@ -1447,8 +1462,8 @@ product products print pdf qr media store stores package packages delivery deliv
     const url = pageUrl(item);
     let page = {};
     try {
-      page = await openPage(url);
-      await rememberPage(page);
+      page = await openPageWindow(url);
+      await rememberPages(PAGE_KEY, page);
       const tabId = page.tabId;
       if (tabId == null) return { ok: false, reason: `${item.carrier} tab failed to open` };
       const read2 = await readWhenReady(tabId, ready, opts.waitMs, opts.pollMs);
@@ -2695,7 +2710,7 @@ product products print pdf qr media store stores package packages delivery deliv
   };
 
   // src/lib/plan2.ts
-  var INTERPRETER_VERSION = 2;
+  var INTERPRETER_VERSION = 3;
   var STEP_NAMES = [
     "open",
     "navigate",
@@ -2716,9 +2731,10 @@ product products print pdf qr media store stores package packages delivery deliv
     "break",
     "stop",
     "post",
-    "fail"
+    "fail",
+    "pause"
   ];
-  var CAPABILITIES = ["debugger", "downloads", "allFrames"];
+  var CAPABILITIES = ["debugger", "downloads", "allFrames", "pageWindow"];
   var PLAN2_CAPS = {
     steps: 800,
     each: 200,
@@ -2938,12 +2954,13 @@ product products print pdf qr media store stores package packages delivery deliv
   function cond(v, where, ctx, depth = 0) {
     if (!isObj(v)) return bad(`${where} must be an object`);
     if (depth > 4) bad(`${where} is nested too deep`);
-    onlyKeys(v, ["exists", "count", "text", "url", "clickable", "var", "any", "all", "not"], where);
+    onlyKeys(v, ["exists", "count", "text", "url", "title", "clickable", "var", "any", "all", "not"], where);
     if (Object.keys(v).length !== 1) bad(`${where} needs exactly one condition`);
     if ("exists" in v) str(v.exists, `${where}.exists`);
     if ("clickable" in v) str(v.clickable, `${where}.clickable`);
     if ("text" in v) rx(v.text, `${where}.text`);
     if ("url" in v) rx(v.url, `${where}.url`);
+    if ("title" in v) rx(v.title, `${where}.title`);
     if ("count" in v) {
       const c = v.count;
       if (!isObj(c)) return bad(`${where}.count must be an object`);
@@ -3017,8 +3034,9 @@ product products print pdf qr media store stores package packages delivery deliv
         urlTpl(raw.url, `${w}.url`, ctx);
         return;
       case "wait":
-        onlyKeys(raw, ["id", "do", "until", "timeoutMs", "pollMs", "else"], w);
+        onlyKeys(raw, ["id", "do", "until", "timeoutMs", "pollMs", "optional", "else"], w);
         cond(raw.until, `${w}.until`, ctx);
+        optional();
         if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 100, 3e5);
         if ("pollMs" in raw) int(raw.pollMs, `${w}.pollMs`, 100, 3e4);
         elseCode();
@@ -3202,6 +3220,13 @@ product products print pdf qr media store stores package packages delivery deliv
         onlyKeys(raw, ["id", "do", "code"], w);
         code(raw.code, `${w}.code`);
         return;
+      case "pause": {
+        onlyKeys(raw, ["id", "do", "minMs", "maxMs"], w);
+        int(raw.minMs, `${w}.minMs`, 0, 6e4);
+        int(raw.maxMs, `${w}.maxMs`, 0, 6e4);
+        if (raw.maxMs < raw.minMs) bad(`${w}.maxMs is below minMs`);
+        return;
+      }
     }
   }
   function formats(raw, w) {
@@ -4365,7 +4390,7 @@ product products print pdf qr media store stores package packages delivery deliv
   var PLAN_PUBLIC_KEY_B64 = "xbcWJk6x2SGxbnBbVtOmBpuMp59DiRTQrb/fAGLNtEs=";
 
   // src/lib/planRemote.ts
-  var NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(",")}`;
+  var NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(",")}&caps=${CAPABILITIES.join(",")}`;
   var PLAN_STORAGE_KEY = "remotePlans";
   var PLAN_STATUS_KEY = "remotePlansStatus";
   function chromeStore2() {
@@ -4522,388 +4547,6 @@ product products print pdf qr media store stores package packages delivery deliv
     }
   }
 
-  // src/lib/planGate.ts
-  var held = false;
-  function claimPlanRun() {
-    if (held) return false;
-    held = true;
-    return true;
-  }
-  function releasePlanRun() {
-    held = false;
-  }
-
-  // src/lib/plan2Run.ts
-  var truthy = (v) => v != null && v !== "" && v !== false && v !== 0 && !(Array.isArray(v) && v.length === 0);
-  var b64Bytes = (b) => Math.floor(b.length * 3 / 4) - (b.endsWith("==") ? 2 : b.endsWith("=") ? 1 : 0);
-  function sniffB64(b) {
-    try {
-      const bin = atob(b.slice(0, 32).replace(/[^A-Za-z0-9+/]/g, "").slice(0, 24));
-      return sniffFile(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
-    } catch {
-      return null;
-    }
-  }
-  async function runPlan2(name2, plan, version, driver, rawInputs, opts = {}) {
-    const lim = effectiveLimits2(plan);
-    const deny = denySource(plan.deny);
-    const vars = { ...rawInputs };
-    const origin = {};
-    const inputNames = new Set(Object.keys(plan.inputs));
-    const files = {};
-    const trace = [];
-    const start = driver.now();
-    let tab = null;
-    let tabs2 = 0;
-    let executed = 0;
-    let posted = 0;
-    let failure = null;
-    let diag;
-    const fail = (step3, code3, detail = "") => ({ fail: code3, detail, step: step3 });
-    const elseCode = (s, dflt) => typeof s.else === "string" ? s.else : dflt;
-    const need = () => {
-      if (tab == null) throw new Error("no tab");
-      return tab;
-    };
-    function resolve(s) {
-      const origins = [];
-      const touch = (ref) => {
-        const o = origin[ref.split(".")[0]];
-        if (o) origins.push(...o);
-      };
-      const whole = wholeRef(s);
-      if (whole) {
-        const v = lookupPath(vars, whole);
-        touch(whole);
-        return v === void 0 ? null : { value: v, origins };
-      }
-      let bad3 = false;
-      const out = s.replace(/\{([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\}/g, (_m, ref) => {
-        const v = lookupPath(vars, ref);
-        touch(ref);
-        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return String(v);
-        bad3 = true;
-        return "";
-      });
-      return bad3 ? null : { value: out, origins };
-    }
-    const text = (s) => {
-      const r = resolve(s);
-      return r && typeof r.value === "string" ? r.value : r && (typeof r.value === "number" || typeof r.value === "boolean") ? String(r.value) : null;
-    };
-    function urlFor(s, extraHosts) {
-      const r = resolve(s);
-      if (!r || typeof r.value !== "string") return null;
-      const hosts = extraHosts ?? plan.hosts;
-      if (!urlOnHosts(r.value, hosts, opts.trackerHost)) return null;
-      const host = new URL(r.value).hostname.toLowerCase();
-      if (r.origins.some((o) => !sameSite(o, host))) return null;
-      return { url: r.value, host };
-    }
-    async function evalCond(c, allFrames = false) {
-      if (c.any) {
-        for (const x of c.any) if (await evalCond(x, allFrames)) return true;
-        return false;
-      }
-      if (c.all) {
-        for (const x of c.all) if (!await evalCond(x, allFrames)) return false;
-        return true;
-      }
-      if (c.not) return !await evalCond(c.not, allFrames);
-      if (c.var !== void 0) return truthy(lookupPath(vars, c.var));
-      return driver.probe(need(), c, allFrames);
-    }
-    async function fileFrom(step3, b64, maxBytes) {
-      if (!b64) return "missing";
-      if (b64Bytes(b64) > maxBytes) return "bad";
-      const sn = sniffB64(b64);
-      const formats2 = step3.formats ?? ["png", "jpg", "gif", "webp", "pdf"];
-      if (!sn || !formats2.includes(sn.format)) return "bad";
-      return { mime: sn.mime, b64, format: sn.format };
-    }
-    async function exec(step3) {
-      if (++executed > lim.steps) return fail(step3, "too-many-steps");
-      if (driver.now() - start > lim.runMs) return fail(step3, "run-timeout");
-      if (driver.tabCount && driver.tabCount() > lim.tabs) return fail(step3, "too-many-tabs");
-      trace.push(step3.id);
-      const optional = step3.optional === true;
-      const miss = (dflt, detail) => optional ? "next" : fail(step3, elseCode(step3, dflt), detail);
-      switch (step3.do) {
-        case "open": {
-          if ((driver.tabCount ? driver.tabCount() : tabs2) >= lim.tabs) return fail(step3, "too-many-tabs");
-          const u = urlFor(step3.url);
-          if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host");
-          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
-          tab = await driver.open(u.url);
-          tabs2++;
-          return "next";
-        }
-        case "navigate": {
-          const u = urlFor(step3.url);
-          if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host");
-          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
-          await driver.navigate(need(), u.url);
-          return "next";
-        }
-        case "wait": {
-          const timeout = step3.timeoutMs ?? 4e4;
-          const poll = step3.pollMs ?? 1500;
-          const until = driver.now() + timeout;
-          while (true) {
-            await driver.sleep(poll);
-            try {
-              if (await evalCond(step3.until)) return "next";
-            } catch {
-            }
-            if (driver.now() >= until) return fail(step3, elseCode(step3, "wait-timeout"));
-          }
-        }
-        case "click": {
-          if (step3.delayMs) await driver.sleep(step3.delayMs);
-          const r = await driver.click(need(), { selector: step3.selector, clickable: step3.clickable, orText: step3.orText, allFrames: step3.allFrames }, deny);
-          if (r === "ok") return "next";
-          if (r === "denied") return fail(step3, "click-denied", "the control is on the deny list");
-          return miss("click-not-found", "no matching control");
-        }
-        case "fill": {
-          const v = text(step3.value);
-          if (v == null) return fail(step3, "bad-value", "value did not resolve");
-          const r = await driver.fill(need(), step3.selector, v, step3.submit === true, deny);
-          if (r === "ok") return "next";
-          if (r === "denied") return fail(step3, "fill-denied", "password and payment fields are never filled");
-          return fail(step3, elseCode(step3, "field-not-found"), "no matching field");
-        }
-        case "select": {
-          const v = text(step3.value);
-          if (v == null) return fail(step3, "bad-value", "value did not resolve");
-          return await driver.select(need(), step3.selector, v) ? "next" : fail(step3, elseCode(step3, "option-not-found"), "no matching option");
-        }
-        case "key":
-          return await driver.key(need(), step3.key, step3.selector) ? "next" : fail(step3, elseCode(step3, "field-not-found"), "no element for the key");
-        case "scroll":
-          await driver.scroll(need(), step3.to);
-          return "next";
-        case "read": {
-          const spec = { fields: step3.fields, list: step3.list, url: step3.url };
-          const got = await driver.read(need(), spec, step3.allFrames === true);
-          const value = got ?? (step3.list ? [] : null);
-          const empty = value == null || Array.isArray(value) && !value.length || typeof value === "object" && !Array.isArray(value) && Object.values(value).every((x) => x == null);
-          if (empty && step3.required === true) return fail(step3, elseCode(step3, "read-empty"), "nothing matched");
-          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
-          vars[step3.into] = value;
-          origin[step3.into] = [await driver.host(need())];
-          return "next";
-        }
-        case "image": {
-          const hosts = step3.hosts?.map((h) => h.toLowerCase()) ?? plan.hosts;
-          const max = Math.min(step3.maxBytes ?? DEFAULT_IMAGE_BYTES, PLAN2_CAPS.fileBytes);
-          const found = await driver.findImage(need(), { selector: step3.selector, alt: step3.alt, altRx: step3.altRx, srcRx: step3.srcRx });
-          if (!found) return miss("image-not-found", "no matching image");
-          let b64;
-          if ("b64" in found) b64 = found.b64;
-          else {
-            if (!urlOnHosts(found.url, hosts, opts.trackerHost)) return miss("image-host", "image is not on an allowed host");
-            const ih = new URL(found.url).hostname.toLowerCase();
-            b64 = await driver.fetchBytes(need(), found.url, sameSite(ih, await driver.host(need())), max, hosts);
-          }
-          const f = await fileFrom(step3, b64, max);
-          if (f === "missing") return miss("image-not-found", "image could not be fetched");
-          if (f === "bad") return miss("image-invalid", "image failed the type or size check");
-          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
-          files[step3.into] = f;
-          vars[step3.into] = { file: step3.into, format: f.format, bytes: b64Bytes(f.b64) };
-          return "next";
-        }
-        case "pdf": {
-          const max = Math.min(step3.maxBytes ?? PLAN2_CAPS.fileBytes, PLAN2_CAPS.fileBytes);
-          const b64 = await driver.pdf(need());
-          const f = await fileFrom({ ...step3, formats: ["pdf"] }, b64, max);
-          if (typeof f === "string") return miss(f === "bad" ? "pdf-invalid" : "pdf-unavailable", "the page could not be printed to a valid PDF");
-          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
-          files[step3.into] = f;
-          vars[step3.into] = { file: step3.into, format: "pdf", bytes: b64Bytes(f.b64) };
-          return "next";
-        }
-        case "download": {
-          const max = Math.min(step3.maxBytes ?? PLAN2_CAPS.fileBytes, PLAN2_CAPS.fileBytes);
-          const hosts = step3.hosts?.map((h) => h.toLowerCase()) ?? plan.hosts;
-          const r = await driver.captureDownload(need(), { selector: step3.selector, clickable: step3.clickable, orText: step3.orText }, deny, step3.timeoutMs ?? 2e4);
-          if (r === "denied") return fail(step3, "click-denied", "the control is on the deny list");
-          if (r === "none") return miss("click-not-found", "no matching control");
-          if (r === "nodownload") return miss("download-not-started", "the page started no download");
-          if (!urlOnHosts(r.url, hosts, opts.trackerHost)) return miss("download-host", "download is not on an allowed host");
-          const dh = new URL(r.url).hostname.toLowerCase();
-          const b64 = await driver.fetchBytes(need(), r.url, sameSite(dh, await driver.host(need())), max, hosts);
-          const f = await fileFrom(step3, b64, max);
-          if (f === "missing") return miss("download-failed", "the file could not be fetched");
-          if (f === "bad") return miss("download-invalid", "the file failed the type or size check");
-          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
-          files[step3.into] = f;
-          vars[step3.into] = { file: step3.into, format: f.format, bytes: b64Bytes(f.b64) };
-          return "next";
-        }
-        case "fetch": {
-          const u = urlFor(step3.url);
-          if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host, or carries a value from another site");
-          let body;
-          if (step3.body !== void 0) {
-            const subst = (v) => {
-              if (typeof v === "string") {
-                const r = resolve(v);
-                if (!r) throw new Error("unresolved");
-                if (r.origins.some((o) => !sameSite(o, u.host))) throw new Error("taint");
-                return r.value;
-              }
-              if (Array.isArray(v)) return v.map(subst);
-              if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, subst(x)]));
-              return v;
-            };
-            try {
-              body = JSON.stringify(subst(step3.body));
-            } catch (e) {
-              return fail(step3, e.message === "taint" ? "taint" : "bad-value", "body did not resolve or carried a value from another site");
-            }
-          }
-          const method = step3.method === "POST" ? "POST" : "GET";
-          const headers = { ...body ? { "Content-Type": "application/json" } : {}, ...step3.headers ?? {} };
-          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
-          if (body !== void 0 && (body.length > PLAN2_CAPS.fetchBody || textDenied(body, plan.deny))) return fail(step3, "body-denied", "the body is too big or on the deny list");
-          const res = await driver.fetchData(tab, u.url, method, headers, body, PLAN2_CAPS.fetchBytes, plan.hosts);
-          if (!res) return fail(step3, elseCode(step3, "fetch-failed"), "request failed");
-          if (res.status < 200 || res.status >= 300) return fail(step3, elseCode(step3, "fetch-failed"), `status ${res.status}`);
-          if (res.tooBig || res.text.length > PLAN2_CAPS.fetchBytes) return fail(step3, "fetch-too-big");
-          let out = res.text;
-          if (step3.as !== "text") {
-            let parsed;
-            try {
-              parsed = JSON.parse(res.text);
-            } catch {
-              return fail(step3, elseCode(step3, "fetch-not-json"), "response is not JSON");
-            }
-            out = parsed;
-            if (step3.pick) {
-              const picked = {};
-              for (const [k, p] of Object.entries(step3.pick)) picked[k] = lookupPath({ r: parsed }, `r.${p}`) ?? null;
-              out = picked;
-            }
-          }
-          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
-          vars[step3.into] = out;
-          origin[step3.into] = [u.host];
-          return "next";
-        }
-        case "set": {
-          const v = step3.value;
-          if (typeof v === "string") {
-            const r = resolve(v);
-            if (!r) return fail(step3, "bad-value", "value did not resolve");
-            if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
-            vars[step3.into] = r.value;
-            if (r.origins.length) origin[step3.into] = [...new Set(r.origins)];
-            else delete origin[step3.into];
-          } else {
-            if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
-            vars[step3.into] = v;
-            delete origin[step3.into];
-          }
-          return "next";
-        }
-        case "if": {
-          const hit = await evalCond(step3.when);
-          return runBlock(hit ? step3.then : step3.else ?? []);
-        }
-        case "each": {
-          const src = lookupPath(vars, step3.in);
-          const list2 = Array.isArray(src) ? src.slice(0, Math.min(step3.max, PLAN2_CAPS.each)) : [];
-          const o = origin[step3.in.split(".")[0]];
-          if (inputNames.has(step3.as)) return fail(step3, "name-clash", "a step may not write an input name");
-          for (const item of list2) {
-            vars[step3.as] = item;
-            if (o) origin[step3.as] = o;
-            else delete origin[step3.as];
-            const f = await runBlock(step3.steps);
-            if (f === "break") break;
-            if (f !== "next") return f;
-          }
-          return "next";
-        }
-        case "break":
-          return "break";
-        case "stop":
-          return "stop";
-        case "post": {
-          const to = step3.to;
-          const path = PLAN2_ENDPOINTS[to];
-          let data = {};
-          if (step3.data !== void 0) {
-            const subst = (v) => {
-              if (typeof v === "string") {
-                const r = resolve(v);
-                if (!r) throw new Error("unresolved");
-                return r.value;
-              }
-              if (Array.isArray(v)) return v.map(subst);
-              if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, subst(x)]));
-              return v;
-            };
-            try {
-              data = subst(step3.data);
-            } catch {
-              return fail(step3, "bad-value", "data did not resolve");
-            }
-            if (JSON.stringify(data).length > PLAN2_CAPS.postData) return fail(step3, "post-too-big", "data is too big");
-          }
-          let body = data;
-          if (to === "result") {
-            const out = [];
-            let total = 0;
-            for (const f of step3.files ?? []) {
-              const file = files[f.from];
-              if (!file) continue;
-              total += file.b64.length;
-              out.push({ role: f.role, mime: file.mime, b64: file.b64 });
-            }
-            if (total > PLAN2_CAPS.postBytes) return fail(step3, "post-too-big");
-            body = { commandId: opts.commandId ?? null, plan: name2, planVersion: version, data, files: out };
-          }
-          const ok = await driver.post(path, body).catch(() => false);
-          if (!ok) return fail(step3, elseCode(step3, "post-failed"), "the tracker did not accept the result");
-          posted++;
-          return "next";
-        }
-        case "fail":
-          return fail(step3, step3.code, "the plan ended with a failure");
-      }
-      return fail(step3, "unknown-step");
-    }
-    async function runBlock(steps) {
-      for (const s of steps) {
-        let f;
-        try {
-          f = await exec(s);
-        } catch {
-          f = fail(s, "plan-error", "the step threw");
-        }
-        if (f !== "next") return f;
-      }
-      return "next";
-    }
-    const flow = await runBlock(plan.steps);
-    if (typeof flow === "object") {
-      failure = { plan: name2, planVersion: version, stepId: flow.step.id, stepType: String(flow.step.do), code: flow.fail, detail: flow.detail };
-      if (tab != null && driver.diag) {
-        try {
-          diag = await driver.diag(tab);
-        } catch {
-        }
-      }
-    }
-    await driver.closeAll().catch(() => {
-    });
-    const result = { runner: "plan2", plan: name2, planVersion: version, interpreter: INTERPRETER_VERSION, steps: executed, trace: trace.slice(-200), posted, ...failure ? { failure } : {}, ...diag !== void 0 ? { diag } : {} };
-    return { status: failure ? "failed" : "done", result };
-  }
-
   // src/lib/plan2Page.ts
   function p2Probe(cond3, hosts) {
     if (!hosts.includes((location.hostname ?? "").toLowerCase())) return false;
@@ -4933,6 +4576,10 @@ product products print pdf qr media store stores package packages delivery deliv
     if (cond3.url !== void 0) {
       const re = rx3(cond3.url);
       return !!re && re.test(location.href);
+    }
+    if (cond3.title !== void 0) {
+      const re = rx3(cond3.title);
+      return !!re && re.test(document.title ?? "");
     }
     if (cond3.clickable !== void 0) {
       const want = cond3.clickable.toLowerCase();
@@ -5506,14 +5153,41 @@ product products print pdf qr media store stores package packages delivery deliv
     }
   }
 
+  // src/lib/planGate.ts
+  var held = false;
+  function claimPlanRun() {
+    if (held) return false;
+    held = true;
+    return true;
+  }
+  function releasePlanRun() {
+    held = false;
+  }
+  function planRunHeld() {
+    return held;
+  }
+
   // src/background/plan2Driver.ts
   var KEEPALIVE_MS5 = 2e4;
+  var PAGES_KEY = "planRunPages";
+  async function closeOrphanPlanPages() {
+    if (planRunHeld()) return;
+    try {
+      const rec = await recalledPages(PAGES_KEY);
+      if (!Array.isArray(rec) || planRunHeld()) return;
+      for (const r of rec.slice(0, 20)) await closePageWindow(asPage(r));
+      await forgetPages(PAGES_KEY);
+    } catch {
+    }
+  }
   function chromeDriver2(base, headers, doFetch = fetch, hosts = [], trackerHost = "") {
     const keep = setInterval(() => {
       chrome.runtime.getPlatformInfo().catch(() => {
       });
     }, KEEPALIVE_MS5);
     const opened = /* @__PURE__ */ new Set();
+    const windows = /* @__PURE__ */ new Map();
+    const record = () => rememberPages(PAGES_KEY, [...opened].map((tabId) => ({ tabId, windowId: windows.get(tabId) })));
     const onTab = (t) => {
       if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) opened.add(t.id);
     };
@@ -5529,10 +5203,15 @@ product products print pdf qr media store stores package packages delivery deliv
     const one = async (tabId, func, args) => (await run(tabId, func, args))[0] ?? null;
     return {
       async open(url) {
-        const tab = await chrome.tabs.create({ url, active: false });
-        if (tab.id == null) throw new Error("no tab id");
-        opened.add(tab.id);
-        return tab.id;
+        const page = await openPageWindow(url);
+        if (page.tabId == null) {
+          await closePageWindow(page);
+          throw new Error("no tab id");
+        }
+        opened.add(page.tabId);
+        if (page.windowId != null) windows.set(page.tabId, page.windowId);
+        await record();
+        return page.tabId;
       },
       async navigate(tab, url) {
         await chrome.tabs.update(tab, { url });
@@ -5615,14 +5294,390 @@ product products print pdf qr media store stores package packages delivery deliv
         }
         for (const id of opened) {
           await detachRealClick(id);
-          await chrome.tabs.remove(id).catch(() => {
-          });
+          await closePageWindow({ tabId: id, windowId: windows.get(id) });
         }
         opened.clear();
+        windows.clear();
+        await forgetPages(PAGES_KEY);
       },
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       now: () => Date.now()
     };
+  }
+
+  // src/lib/plan2Run.ts
+  var truthy = (v) => v != null && v !== "" && v !== false && v !== 0 && !(Array.isArray(v) && v.length === 0);
+  var b64Bytes = (b) => Math.floor(b.length * 3 / 4) - (b.endsWith("==") ? 2 : b.endsWith("=") ? 1 : 0);
+  function sniffB64(b) {
+    try {
+      const bin = atob(b.slice(0, 32).replace(/[^A-Za-z0-9+/]/g, "").slice(0, 24));
+      return sniffFile(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+    } catch {
+      return null;
+    }
+  }
+  async function runPlan2(name2, plan, version, driver, rawInputs, opts = {}) {
+    const lim = effectiveLimits2(plan);
+    const deny = denySource(plan.deny);
+    const vars = { ...rawInputs };
+    const origin = {};
+    const inputNames = new Set(Object.keys(plan.inputs));
+    const files = {};
+    const trace = [];
+    const start = driver.now();
+    let tab = null;
+    let tabs2 = 0;
+    let executed = 0;
+    let posted = 0;
+    let failure = null;
+    let diag;
+    const fail = (step3, code3, detail = "") => ({ fail: code3, detail, step: step3 });
+    const elseCode = (s, dflt) => typeof s.else === "string" ? s.else : dflt;
+    const need = () => {
+      if (tab == null) throw new Error("no tab");
+      return tab;
+    };
+    function resolve(s) {
+      const origins = [];
+      const touch = (ref) => {
+        const o = origin[ref.split(".")[0]];
+        if (o) origins.push(...o);
+      };
+      const whole = wholeRef(s);
+      if (whole) {
+        const v = lookupPath(vars, whole);
+        touch(whole);
+        return v === void 0 ? null : { value: v, origins };
+      }
+      let bad3 = false;
+      const out = s.replace(/\{([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\}/g, (_m, ref) => {
+        const v = lookupPath(vars, ref);
+        touch(ref);
+        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return String(v);
+        bad3 = true;
+        return "";
+      });
+      return bad3 ? null : { value: out, origins };
+    }
+    const text = (s) => {
+      const r = resolve(s);
+      return r && typeof r.value === "string" ? r.value : r && (typeof r.value === "number" || typeof r.value === "boolean") ? String(r.value) : null;
+    };
+    function urlFor(s, extraHosts) {
+      const r = resolve(s);
+      if (!r || typeof r.value !== "string") return null;
+      const hosts = extraHosts ?? plan.hosts;
+      if (!urlOnHosts(r.value, hosts, opts.trackerHost)) return null;
+      const host = new URL(r.value).hostname.toLowerCase();
+      if (r.origins.some((o) => !sameSite(o, host))) return null;
+      return { url: r.value, host };
+    }
+    async function evalCond(c, allFrames = false) {
+      if (c.any) {
+        for (const x of c.any) if (await evalCond(x, allFrames)) return true;
+        return false;
+      }
+      if (c.all) {
+        for (const x of c.all) if (!await evalCond(x, allFrames)) return false;
+        return true;
+      }
+      if (c.not) return !await evalCond(c.not, allFrames);
+      if (c.var !== void 0) return truthy(lookupPath(vars, c.var));
+      return driver.probe(need(), c, allFrames);
+    }
+    async function fileFrom(step3, b64, maxBytes) {
+      if (!b64) return "missing";
+      if (b64Bytes(b64) > maxBytes) return "bad";
+      const sn = sniffB64(b64);
+      const formats2 = step3.formats ?? ["png", "jpg", "gif", "webp", "pdf"];
+      if (!sn || !formats2.includes(sn.format)) return "bad";
+      return { mime: sn.mime, b64, format: sn.format };
+    }
+    async function exec(step3) {
+      if (++executed > lim.steps) return fail(step3, "too-many-steps");
+      if (driver.now() - start > lim.runMs) return fail(step3, "run-timeout");
+      if (driver.tabCount && driver.tabCount() > lim.tabs) return fail(step3, "too-many-tabs");
+      trace.push(step3.id);
+      const optional = step3.optional === true;
+      const miss = (dflt, detail) => optional ? "next" : fail(step3, elseCode(step3, dflt), detail);
+      switch (step3.do) {
+        case "open": {
+          if ((driver.tabCount ? driver.tabCount() : tabs2) >= lim.tabs) return fail(step3, "too-many-tabs");
+          const u = urlFor(step3.url);
+          if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host");
+          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
+          tab = await driver.open(u.url);
+          tabs2++;
+          return "next";
+        }
+        case "navigate": {
+          const u = urlFor(step3.url);
+          if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host");
+          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
+          await driver.navigate(need(), u.url);
+          return "next";
+        }
+        case "wait": {
+          const timeout = step3.timeoutMs ?? 4e4;
+          const poll = step3.pollMs ?? 1500;
+          const until = driver.now() + timeout;
+          while (true) {
+            await driver.sleep(poll);
+            try {
+              if (await evalCond(step3.until)) return "next";
+            } catch {
+            }
+            if (driver.now() >= until) return step3.optional === true ? "next" : fail(step3, elseCode(step3, "wait-timeout"));
+          }
+        }
+        case "pause": {
+          await driver.sleep(Math.round(step3.minMs + Math.random() * (step3.maxMs - step3.minMs)));
+          return "next";
+        }
+        case "click": {
+          if (step3.delayMs) await driver.sleep(step3.delayMs);
+          const r = await driver.click(need(), { selector: step3.selector, clickable: step3.clickable, orText: step3.orText, allFrames: step3.allFrames }, deny);
+          if (r === "ok") return "next";
+          if (r === "denied") return fail(step3, "click-denied", "the control is on the deny list");
+          return miss("click-not-found", "no matching control");
+        }
+        case "fill": {
+          const v = text(step3.value);
+          if (v == null) return fail(step3, "bad-value", "value did not resolve");
+          const r = await driver.fill(need(), step3.selector, v, step3.submit === true, deny);
+          if (r === "ok") return "next";
+          if (r === "denied") return fail(step3, "fill-denied", "password and payment fields are never filled");
+          return fail(step3, elseCode(step3, "field-not-found"), "no matching field");
+        }
+        case "select": {
+          const v = text(step3.value);
+          if (v == null) return fail(step3, "bad-value", "value did not resolve");
+          return await driver.select(need(), step3.selector, v) ? "next" : fail(step3, elseCode(step3, "option-not-found"), "no matching option");
+        }
+        case "key":
+          return await driver.key(need(), step3.key, step3.selector) ? "next" : fail(step3, elseCode(step3, "field-not-found"), "no element for the key");
+        case "scroll":
+          await driver.scroll(need(), step3.to);
+          return "next";
+        case "read": {
+          const spec = { fields: step3.fields, list: step3.list, url: step3.url };
+          const got = await driver.read(need(), spec, step3.allFrames === true);
+          const value = got ?? (step3.list ? [] : null);
+          const empty = value == null || Array.isArray(value) && !value.length || typeof value === "object" && !Array.isArray(value) && Object.values(value).every((x) => x == null);
+          if (empty && step3.required === true) return fail(step3, elseCode(step3, "read-empty"), "nothing matched");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          vars[step3.into] = value;
+          origin[step3.into] = [await driver.host(need())];
+          return "next";
+        }
+        case "image": {
+          const hosts = step3.hosts?.map((h) => h.toLowerCase()) ?? plan.hosts;
+          const max = Math.min(step3.maxBytes ?? DEFAULT_IMAGE_BYTES, PLAN2_CAPS.fileBytes);
+          const found = await driver.findImage(need(), { selector: step3.selector, alt: step3.alt, altRx: step3.altRx, srcRx: step3.srcRx });
+          if (!found) return miss("image-not-found", "no matching image");
+          let b64;
+          if ("b64" in found) b64 = found.b64;
+          else {
+            if (!urlOnHosts(found.url, hosts, opts.trackerHost)) return miss("image-host", "image is not on an allowed host");
+            const ih = new URL(found.url).hostname.toLowerCase();
+            b64 = await driver.fetchBytes(need(), found.url, sameSite(ih, await driver.host(need())), max, hosts);
+          }
+          const f = await fileFrom(step3, b64, max);
+          if (f === "missing") return miss("image-not-found", "image could not be fetched");
+          if (f === "bad") return miss("image-invalid", "image failed the type or size check");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          files[step3.into] = f;
+          vars[step3.into] = { file: step3.into, format: f.format, bytes: b64Bytes(f.b64) };
+          return "next";
+        }
+        case "pdf": {
+          const max = Math.min(step3.maxBytes ?? PLAN2_CAPS.fileBytes, PLAN2_CAPS.fileBytes);
+          const b64 = await driver.pdf(need());
+          const f = await fileFrom({ ...step3, formats: ["pdf"] }, b64, max);
+          if (typeof f === "string") return miss(f === "bad" ? "pdf-invalid" : "pdf-unavailable", "the page could not be printed to a valid PDF");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          files[step3.into] = f;
+          vars[step3.into] = { file: step3.into, format: "pdf", bytes: b64Bytes(f.b64) };
+          return "next";
+        }
+        case "download": {
+          const max = Math.min(step3.maxBytes ?? PLAN2_CAPS.fileBytes, PLAN2_CAPS.fileBytes);
+          const hosts = step3.hosts?.map((h) => h.toLowerCase()) ?? plan.hosts;
+          const r = await driver.captureDownload(need(), { selector: step3.selector, clickable: step3.clickable, orText: step3.orText }, deny, step3.timeoutMs ?? 2e4);
+          if (r === "denied") return fail(step3, "click-denied", "the control is on the deny list");
+          if (r === "none") return miss("click-not-found", "no matching control");
+          if (r === "nodownload") return miss("download-not-started", "the page started no download");
+          if (!urlOnHosts(r.url, hosts, opts.trackerHost)) return miss("download-host", "download is not on an allowed host");
+          const dh = new URL(r.url).hostname.toLowerCase();
+          const b64 = await driver.fetchBytes(need(), r.url, sameSite(dh, await driver.host(need())), max, hosts);
+          const f = await fileFrom(step3, b64, max);
+          if (f === "missing") return miss("download-failed", "the file could not be fetched");
+          if (f === "bad") return miss("download-invalid", "the file failed the type or size check");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          files[step3.into] = f;
+          vars[step3.into] = { file: step3.into, format: f.format, bytes: b64Bytes(f.b64) };
+          return "next";
+        }
+        case "fetch": {
+          const u = urlFor(step3.url);
+          if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host, or carries a value from another site");
+          let body;
+          if (step3.body !== void 0) {
+            const subst = (v) => {
+              if (typeof v === "string") {
+                const r = resolve(v);
+                if (!r) throw new Error("unresolved");
+                if (r.origins.some((o) => !sameSite(o, u.host))) throw new Error("taint");
+                return r.value;
+              }
+              if (Array.isArray(v)) return v.map(subst);
+              if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, subst(x)]));
+              return v;
+            };
+            try {
+              body = JSON.stringify(subst(step3.body));
+            } catch (e) {
+              return fail(step3, e.message === "taint" ? "taint" : "bad-value", "body did not resolve or carried a value from another site");
+            }
+          }
+          const method = step3.method === "POST" ? "POST" : "GET";
+          const headers = { ...body ? { "Content-Type": "application/json" } : {}, ...step3.headers ?? {} };
+          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
+          if (body !== void 0 && (body.length > PLAN2_CAPS.fetchBody || textDenied(body, plan.deny))) return fail(step3, "body-denied", "the body is too big or on the deny list");
+          const res = await driver.fetchData(tab, u.url, method, headers, body, PLAN2_CAPS.fetchBytes, plan.hosts);
+          if (!res) return fail(step3, elseCode(step3, "fetch-failed"), "request failed");
+          if (res.status < 200 || res.status >= 300) return fail(step3, elseCode(step3, "fetch-failed"), `status ${res.status}`);
+          if (res.tooBig || res.text.length > PLAN2_CAPS.fetchBytes) return fail(step3, "fetch-too-big");
+          let out = res.text;
+          if (step3.as !== "text") {
+            let parsed;
+            try {
+              parsed = JSON.parse(res.text);
+            } catch {
+              return fail(step3, elseCode(step3, "fetch-not-json"), "response is not JSON");
+            }
+            out = parsed;
+            if (step3.pick) {
+              const picked = {};
+              for (const [k, p] of Object.entries(step3.pick)) picked[k] = lookupPath({ r: parsed }, `r.${p}`) ?? null;
+              out = picked;
+            }
+          }
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          vars[step3.into] = out;
+          origin[step3.into] = [u.host];
+          return "next";
+        }
+        case "set": {
+          const v = step3.value;
+          if (typeof v === "string") {
+            const r = resolve(v);
+            if (!r) return fail(step3, "bad-value", "value did not resolve");
+            if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+            vars[step3.into] = r.value;
+            if (r.origins.length) origin[step3.into] = [...new Set(r.origins)];
+            else delete origin[step3.into];
+          } else {
+            if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+            vars[step3.into] = v;
+            delete origin[step3.into];
+          }
+          return "next";
+        }
+        case "if": {
+          const hit = await evalCond(step3.when);
+          return runBlock(hit ? step3.then : step3.else ?? []);
+        }
+        case "each": {
+          const src = lookupPath(vars, step3.in);
+          const list2 = Array.isArray(src) ? src.slice(0, Math.min(step3.max, PLAN2_CAPS.each)) : [];
+          const o = origin[step3.in.split(".")[0]];
+          if (inputNames.has(step3.as)) return fail(step3, "name-clash", "a step may not write an input name");
+          for (const item of list2) {
+            vars[step3.as] = item;
+            if (o) origin[step3.as] = o;
+            else delete origin[step3.as];
+            const f = await runBlock(step3.steps);
+            if (f === "break") break;
+            if (f !== "next") return f;
+          }
+          return "next";
+        }
+        case "break":
+          return "break";
+        case "stop":
+          return "stop";
+        case "post": {
+          const to = step3.to;
+          const path = PLAN2_ENDPOINTS[to];
+          let data = {};
+          if (step3.data !== void 0) {
+            const subst = (v) => {
+              if (typeof v === "string") {
+                const r = resolve(v);
+                if (!r) throw new Error("unresolved");
+                return r.value;
+              }
+              if (Array.isArray(v)) return v.map(subst);
+              if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, subst(x)]));
+              return v;
+            };
+            try {
+              data = subst(step3.data);
+            } catch {
+              return fail(step3, "bad-value", "data did not resolve");
+            }
+            if (JSON.stringify(data).length > PLAN2_CAPS.postData) return fail(step3, "post-too-big", "data is too big");
+          }
+          let body = data;
+          if (to === "result") {
+            const out = [];
+            let total = 0;
+            for (const f of step3.files ?? []) {
+              const file = files[f.from];
+              if (!file) continue;
+              total += file.b64.length;
+              out.push({ role: f.role, mime: file.mime, b64: file.b64 });
+            }
+            if (total > PLAN2_CAPS.postBytes) return fail(step3, "post-too-big");
+            body = { commandId: opts.commandId ?? null, plan: name2, planVersion: version, data, files: out };
+          }
+          const ok = await driver.post(path, body).catch(() => false);
+          if (!ok) return fail(step3, elseCode(step3, "post-failed"), "the tracker did not accept the result");
+          posted++;
+          return "next";
+        }
+        case "fail":
+          return fail(step3, step3.code, "the plan ended with a failure");
+      }
+      return fail(step3, "unknown-step");
+    }
+    async function runBlock(steps) {
+      for (const s of steps) {
+        let f;
+        try {
+          f = await exec(s);
+        } catch {
+          f = fail(s, "plan-error", "the step threw");
+        }
+        if (f !== "next") return f;
+      }
+      return "next";
+    }
+    const flow = await runBlock(plan.steps);
+    if (typeof flow === "object") {
+      failure = { plan: name2, planVersion: version, stepId: flow.step.id, stepType: String(flow.step.do), code: flow.fail, detail: flow.detail };
+      if (tab != null && driver.diag) {
+        try {
+          diag = await driver.diag(tab);
+        } catch {
+        }
+      }
+    }
+    await driver.closeAll().catch(() => {
+    });
+    const result = { runner: "plan2", plan: name2, planVersion: version, interpreter: INTERPRETER_VERSION, steps: executed, trace: trace.slice(-200), posted, ...failure ? { failure } : {}, ...diag !== void 0 ? { diag } : {} };
+    return { status: failure ? "failed" : "done", result };
   }
 
   // src/background/plan2Command.ts
@@ -7303,6 +7358,7 @@ product products print pdf qr media store stores package packages delivery deliv
   }
   closeOrphanRunTab();
   closeOrphanCarrierPage();
+  closeOrphanPlanPages();
   closeOrphanCostcoTab().then(async (commandId) => {
     if (commandId == null) return;
     const { trackerUrl, apiKey, extensionSecret, userId } = await Promise.resolve().then(() => (init_storage(), storage_exports)).then((m) => m.getSettings());

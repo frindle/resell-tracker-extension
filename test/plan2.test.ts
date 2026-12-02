@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BASE_DENY_WORDS, INTERPRETER_VERSION, STEP_NAMES, checkInputs, clickDenied2, denySource, fillDenied, mergeReads, sniffFile, unavailableReason,
+  BASE_DENY_WORDS, CAPABILITIES, INTERPRETER_VERSION, STEP_NAMES, checkInputs, clickDenied2, denySource, fillDenied, mergeReads, sniffFile, unavailableReason,
   urlOnHosts, validatePlan2, sameSite, type Plan2,
 } from '../src/lib/plan2.ts';
 import { BUNDLED_PLANS, validatePlanFile } from '../src/lib/stepPlan.ts';
@@ -24,7 +24,7 @@ test('every step type validates in a minimal plan', () => {
   const steps = [
     { id: 'a', do: 'open', url: 'https://shop.example.com/a' },
     { id: 'b', do: 'navigate', url: 'https://shop.example.com/b' },
-    { id: 'c', do: 'wait', until: { any: [{ exists: '#x' }, { count: { selector: 'li', min: 2 } }, { url: 'done' }, { text: 'ok' }, { clickable: 'go' }, { not: { exists: '#y' } }] }, timeoutMs: 1000 },
+    { id: 'c', do: 'wait', optional: true, until: { any: [{ exists: '#x' }, { count: { selector: 'li', min: 2 } }, { url: 'done' }, { title: 'consent' }, { text: 'ok' }, { clickable: 'go' }, { not: { exists: '#y' } }] }, timeoutMs: 1000 },
     { id: 'd', do: 'click', clickable: 'Download label', allFrames: true, optional: true },
     { id: 'e', do: 'fill', selector: '#q', value: 'hello', submit: false },
     { id: 'f', do: 'select', selector: '#s', value: 'one' },
@@ -42,6 +42,7 @@ test('every step type validates in a minimal plan', () => {
     { id: 'r', do: 'each', in: 'r2', as: 'row', max: 5, steps: [{ id: 'r1b', do: 'break' }] },
     { id: 's', do: 'post', to: 'result', data: { a: '{r1.a}' }, files: [{ role: 'label', from: 'im' }] },
     { id: 't', do: 'fail', code: 'nope-here' },
+    { id: 'u', do: 'pause', minMs: 1000, maxMs: 2000 },
   ];
   const r = ok(base({}, steps));
   assert.deepEqual(r, { ok: true });
@@ -49,6 +50,31 @@ test('every step type validates in a minimal plan', () => {
   const walk = (list: any[]) => { for (const s of list) { seen.add(s.do); walk(s.then ?? []); walk(Array.isArray(s.else) ? s.else : []); walk(s.steps ?? []); } };
   walk(steps as any[]);
   assert.deepEqual([...seen].sort(), [...STEP_NAMES].sort());
+});
+
+test('pause, wait optional and the title condition validate; bad forms are refused', () => {
+  const wait = (extra: Record<string, unknown>) => base({}, [{ id: 'o', do: 'open', url: 'https://shop.example.com/a' }, { id: 'w', do: 'wait', until: { exists: '#x' }, ...extra }]);
+  assert.deepEqual(ok(wait({ optional: true })), { ok: true });
+  bad(wait({ optional: 'yes' }), /true or false/);
+  const pause = (extra: Record<string, unknown>) => base({}, [{ id: 'p', do: 'pause', ...extra }]);
+  assert.deepEqual(ok(pause({ minMs: 0, maxMs: 500 })), { ok: true });
+  bad(pause({ minMs: 500, maxMs: 100 }), /below minMs/);
+  bad(pause({ minMs: 0, maxMs: 600_000 }), /integer/);
+  bad(pause({ minMs: 0 }), /maxMs/);
+  bad(pause({ minMs: 0, maxMs: 5, extra: 1 }), /unknown key/);
+  const title = (t: unknown) => base({}, [{ id: 'o', do: 'open', url: 'https://shop.example.com/a' }, { id: 'i', do: 'if', when: { title: t }, then: [{ id: 'f', do: 'fail', code: 'walled' }] }]);
+  assert.deepEqual(ok(title('blocked|consent')), { ok: true });
+  bad(title('('), /not a valid regex/);
+});
+
+test('the plans a tracker can name by capability: pageWindow is advertised', () => {
+  assert.ok((CAPABILITIES as readonly string[]).includes('pageWindow'));
+  assert.ok(STEP_NAMES.includes('pause'));
+  assert.ok(INTERPRETER_VERSION >= 3);
+  assert.ok(NEGOTIATION_QUERY.endsWith(`&caps=${CAPABILITIES.join(',')}`));
+  assert.match(NEGOTIATION_QUERY, /caps=[^&]*pageWindow/);
+  assert.equal(unavailableReason(base({ needs: ['pageWindow', 'pause'], minInterpreter: 3 })), null);
+  assert.match(unavailableReason(base({ needs: ['teleportWindow'] })) ?? '', /needs teleportWindow/);
 });
 
 test('hosts: public https only, steps cannot leave the plan hosts', () => {

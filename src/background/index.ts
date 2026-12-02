@@ -6,6 +6,7 @@ import { startAmazonRun, startTrackingRun, startVisitRun, closeOrphanRunTab, not
 import { runCarrierItems, parseCarrierPayload, carrierRunActive, closeOrphanCarrierPage } from './carrierRun';
 import { runEgiftOrder, egiftRunActive } from './egiftRun';
 import { runEgiftPlan } from './egiftPlan';
+import { closeOrphanPlanPages } from './plan2Driver';
 import { claimPlan2Run, mappedPlanFor, releasePlan2Run, runPlanCommand } from './plan2Command';
 import { realClickAt } from './realClick';
 import { parseEgiftPayload } from '../lib/egiftCommand';
@@ -1247,6 +1248,7 @@ async function handlePushOrders(
 // A run the browser cut short leaves its tab behind; close it on worker start.
 closeOrphanRunTab();
 closeOrphanCarrierPage();
+closeOrphanPlanPages();
 // Same for a Costco run: close its tab and tell the tracker the command did not finish.
 closeOrphanCostcoTab().then(async commandId => {
   if (commandId == null) return;

@@ -41,6 +41,12 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 1.9.0
+
+- **Track Carrier can run as a signed plan, so site fixes stop needing releases.** Interpreter 3 adds what the FedEx / UPS lookup needs and lets any plan use it: a `pause` step (a random delay between `minMs` and `maxMs`), `optional: true` on `wait` (a timeout moves on instead of failing, so a plan can branch with `if`), and a `title` condition (a regex on the tab title, for consent and bot walls). The words, wait times and page checks now live in the tracker's `config/plans.json`; a wording change on a carrier page is a plan edit. The built-in `TRACK_CARRIER` command still works for a tracker that has not moved to the plan.
+- **Every plan opens its pages in a minimized window (`pageWindow`).** What 1.8.1 did for Track Carrier now covers every plan: each page opens in its own minimized, unfocused window (a background tab if the window cannot be made), so a browser with no window open no longer fails with "No current window". The windows are closed with the run, and closed on worker start if the browser cut a run short.
+- The plan fetch now also sends `caps` (the capabilities this extension has), next to `interp` and `steps`, so the tracker can pick the plan or the older command per extension.
+
 ### 1.8.1
 
 - **Track Carrier works with no browser window open.** A browser left running with every window closed (a Mac overnight) failed every FedEx and UPS page at once: a plain background tab has nowhere to go, so opening it threw "No current window". Each page now opens in its own minimized, unfocused window (a background tab if the window cannot be made), which is closed when the page is read or on any failure, and closed on worker start if the browser cut a run short.
