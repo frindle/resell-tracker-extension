@@ -3,7 +3,7 @@ import type { ScrapedOrder } from '../lib/types';
 import { ensureTrackerScriptRegistered } from '../lib/tracker-script';
 import { handleCapture, flushQueue, getCaptureStatus, getLastRun } from './amazonCapture';
 import { startAmazonRun, startTrackingRun, startVisitRun, closeOrphanRunTab, notifyOutcome, notePage, isRunTab, isTrackRunTab, amazonRunActive } from './amazonRun';
-import { runCarrierItems, parseCarrierPayload, carrierRunActive } from './carrierRun';
+import { runCarrierItems, parseCarrierPayload, carrierRunActive, closeOrphanCarrierPage } from './carrierRun';
 import { runEgiftOrder, egiftRunActive } from './egiftRun';
 import { runEgiftPlan } from './egiftPlan';
 import { claimPlan2Run, mappedPlanFor, releasePlan2Run, runPlanCommand } from './plan2Command';
@@ -932,7 +932,8 @@ async function pollAndExecuteCommands() {
           return { ok: r.ok, status: r.status };
         };
         const out = await runCarrierItems(plan.items, post, plan.statusWords);
-        await patchCommand(base, cmd.id, out.ok ? 'done' : 'failed', headers, out.ok ? out : { ...out, error: `no page could be read (${out.failed}/${out.done + out.failed}): ${out.lastNote}`.slice(0, 200) });
+        // A run where some pages were read is 'done'; the picture of the last page that failed still goes along.
+        await patchCommand(base, cmd.id, out.ok ? 'done' : 'failed', headers, out.ok ? (out.failed ? withDiag(out) : out) : { ...out, error: `no page could be read (${out.failed}/${out.done + out.failed}): ${out.lastNote}`.slice(0, 200) });
       } catch (e) {
         await patchCommand(base, cmd.id, 'failed', headers, { error: String(e) });
       }
@@ -1245,6 +1246,7 @@ async function handlePushOrders(
 
 // A run the browser cut short leaves its tab behind; close it on worker start.
 closeOrphanRunTab();
+closeOrphanCarrierPage();
 // Same for a Costco run: close its tab and tell the tracker the command did not finish.
 closeOrphanCostcoTab().then(async commandId => {
   if (commandId == null) return;
