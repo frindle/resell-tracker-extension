@@ -9,6 +9,7 @@
 // "Code:". Selectors, labels, regexes and timeouts come from the tracker's scrape config
 // (site "costcoEgift"), so a page change ships as a tracker deploy, not an extension release.
 
+import { captureDiag } from './diagCapture';
 import {
   BOT_HOLD_MS, EGIFT_HOSTS, MAX_CARDS, botHold, egiftErrorCode, egiftPostBody, egiftReport, isAllowedEgiftLink, parseEgiftInfo, readCard, titleFor,
   type EgiftCard, type EgiftCounts, type EgiftFailure, type EgiftOpened, type EgiftReport, type EgiftStep,
@@ -220,6 +221,8 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
     return egiftReport(cards, saved, egiftErrorCode(step, e), opened, counts);
   } finally {
     clearInterval(keep);
+    // A run that ended badly: the page on screen, taken before its tab closes.
+    if (failure || !saved) await captureDiag(tabId);
     if (camera) await camera.close().catch(() => {});
     if (tabs) {
       tabs.stop();

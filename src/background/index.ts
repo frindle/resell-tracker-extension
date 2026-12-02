@@ -1,3 +1,4 @@
+import { clearDiag, withDiag } from './diagCapture.ts';
 import type { ScrapedOrder } from '../lib/types';
 import { ensureTrackerScriptRegistered } from '../lib/tracker-script';
 import { handleCapture, flushQueue, getCaptureStatus, getLastRun } from './amazonCapture';
@@ -1025,6 +1026,9 @@ async function pollAndExecuteCommands() {
 const takenCostcoIds = new Set<number>();
 
 async function patchCommand(base: string, id: number, status: string, headers: Record<string, string>, result?: unknown) {
+  // A run starts with no picture kept; a failure leaves with the picture its runner took before closing the tab.
+  if (status === 'running') clearDiag();
+  else if (status === 'failed') result = withDiag(result);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await fetch(`${base}/api/extension/commands/${id}`, {
