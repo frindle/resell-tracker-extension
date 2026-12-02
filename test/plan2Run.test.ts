@@ -49,6 +49,7 @@ const plan = (steps: unknown[], over: Record<string, unknown> = {}): Plan2 => {
   return p as unknown as Plan2;
 };
 const IN = { u: 'https://shop.example.com/start', id: 'ABC123' };
+const IN_SPEC = { u: { type: 'url' }, id: { type: 'id', pattern: '^[A-Z0-9]+$' } };
 const run = (p: Plan2, d: Fake, inputs: Record<string, unknown> = IN, name = 'demo'): Promise<Report2> => runPlan2(name, p, 3, d, inputs, { commandId: 9, trackerHost: 'tracker.example.net' });
 const OPEN = { id: 'o', do: 'open', url: '{u}' };
 
@@ -265,6 +266,16 @@ test('post: a refusal fails the step; stop ends the run cleanly', async () => {
   await run(plan([OPEN, { id: 'p', do: 'post', to: 'egift', data: { id: '{id}' } }]), egift);
   assert.equal(egift.posts[0].path, '/api/extension/egift');
   assert.deepEqual(egift.posts[0].body, { id: 'ABC123' });
+  // Any other endpoint name is a plan's own choice: one segment under /api/extension/, the data as the body.
+  const named = new Fake();
+  await run(plan([OPEN, { id: 'p', do: 'post', to: 'carrier-page', data: { id: '{id}' } }], { minInterpreter: 4 }), named);
+  assert.equal(named.posts[0].path, '/api/extension/carrier-page');
+  assert.deepEqual(named.posts[0].body, { id: 'ABC123' });
+  // A plan that did not pass the validator still cannot leave the prefix.
+  const forged = new Fake();
+  const f = await run({ format: 2, hosts: ['shop.example.com'], inputs: IN_SPEC, steps: [OPEN, { id: 'p', do: 'post', to: '../admin', data: {} }] } as unknown as Plan2, forged);
+  assert.equal(f.result.failure?.code, 'bad-endpoint');
+  assert.equal(forged.posts.length, 0);
   const stop = new Fake();
   const r = await run(plan([OPEN, { id: 's', do: 'stop' }, { id: 'p', do: 'post', to: 'result' }]), stop);
   assert.equal(r.status, 'done');

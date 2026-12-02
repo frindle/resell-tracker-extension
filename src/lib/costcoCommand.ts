@@ -1,6 +1,12 @@
 // Costco commands from the tracker (SYNC_COSTCO, SYNC_COSTCO_ORDER) that run
 // with nobody at the browser. Pure parts only, for tests: the background
-// code that opens tabs is in src/background/costcoRun.ts.
+// code that opens tabs is in src/background/costcoRun.ts. Site data (status
+// and carrier words, the sign-in address pattern, the order link) comes from
+// the scrape config's costco entry.
+import { getScrape, type ResolvedScrape } from './scrapeConfig.ts';
+import { COSTCO_DOMAIN } from './costcoPage.ts';
+
+const S = () => getScrape('costco');
 
 /**
  * What a failed result says when Costco shows a sign-in page. The tracker
@@ -12,15 +18,22 @@ export const COSTCO_SIGN_IN_MESSAGE = 'Costco sign-in needed - sign in to costco
 /** Orders looked up per SYNC_COSTCO_ORDER command; the rest wait for the next one. */
 export const MAX_DETAIL_ORDERS = 25;
 
-/** Costco's account app id, as in the order links. The page's own hash route is used when it has one. */
-export const COSTCO_APP_ID = '4900eb1f-0c10-4bd9-99c3-c59e6c1ecebf';
+/** Costco's account app id, as in the order links (labels.appId). The page's own hash route is used when it has one. */
+export const costcoAppId = (): string => S().labels.appId ?? '';
 
-const SKIP_STATUSES = new Set(['cancelled', 'canceled']);
-const DIGITAL_CARRIERS = new Set(['electronic delivery service', 'email delivery', 'email']);
+/** A cancelled order or line (patterns.skipStatus, matched against the lower-cased status). */
+const isSkipped = (status: unknown, X: ResolvedScrape = S()) => X.regex('skipStatus').test(String(status ?? '').toLowerCase());
+/** An e-mailed item's "carrier" (patterns.digitalCarrier, lower-cased), whose number is no tracking number. */
+const isDigitalCarrier = (carrier: unknown, X: ResolvedScrape = S()) => X.regex('digitalCarrier').test(String(carrier ?? '').toLowerCase());
+
+/** The order's page on costco.com (urls.orderDetail); the order number goes in as it is. */
+export function costcoOrderUrl(orderNumber: string, X: ResolvedScrape = S()): string {
+  return X.url('orderDetail', COSTCO_DOMAIN, { orderNumber });
+}
 
 /** True for the address of Costco's sign-in pages (what /myaccount redirects to when signed out). */
 export function isSignInUrl(url: string | null | undefined): boolean {
-  return /signin\.costco\.com|\/logon|LogonForm|\/login/i.test(String(url ?? ''));
+  return S().regex('signInUrl', 'i').test(String(url ?? ''));
 }
 
 /** True for a costco.com address. Checked before closing a remembered tab, whose id a restarted browser may have given to another page. */
@@ -77,13 +90,13 @@ export type CostcoOrderRow = {
 };
 
 // Coupons, shop cards and gift-of-membership credits sit next to the real card;
-// their "cardNumber" is a coupon or card id, not a card.
-const NOT_A_CARD = /coupon|shop\s*card|gift|cash|stored\s*value|membership/i;
+// their "cardNumber" is a coupon or card id, not a card (patterns.notACard).
 
 /** Last four digits of the card that paid the most, or undefined when no real card paid. */
 export function costcoCardLast4(payments: readonly Payment[] | null | undefined): string | undefined {
+  const notACard = S().regex('notACard', 'i');
   const cards = (payments ?? [])
-    .filter(p => p && !p.isGOMPayment && !NOT_A_CARD.test(String(p.paymentType ?? '')))
+    .filter(p => p && !p.isGOMPayment && !notACard.test(String(p.paymentType ?? '')))
     .map(p => ({ raw: String(p.cardNumber ?? ''), charged: Number(p.totalCharged) || 0 }))
     // Four digits, or a masked number ending in four.
     .filter(c => /^\d{4}$/.test(c.raw) || /^[*xX•\s-]+\d{4}$/.test(c.raw))
@@ -115,13 +128,14 @@ export function costcoMerchandiseSubtotal(o: CostcoOrderDetails | null | undefin
 /** One getOrderDetails response as a tracker row; null for a cancelled order or one with no number. */
 export function mapOrderDetails(o: CostcoOrderDetails | null | undefined): CostcoOrderRow | null {
   if (!o || !o.orderNumber) return null;
-  if (SKIP_STATUSES.has(String(o.status ?? '').toLowerCase())) return null;
+  const X = S();
+  if (isSkipped(o.status, X)) return null;
   const lines = (o.shipToAddress ?? []).flatMap(s => (s && s.orderLineItems) || [])
-    .filter(li => !SKIP_STATUSES.has(String(li.orderStatus ?? '').toLowerCase()));
+    .filter(li => !isSkipped(li.orderStatus, X));
   const descriptions = [...new Set(lines.map(li => String(li.itemDescription ?? '').trim()).filter(Boolean))];
   const tracking = [...new Set(
     lines.flatMap(li => li.shipment ?? [])
-      .filter(s => s && s.trackingNumber && !DIGITAL_CARRIERS.has(String(s.carrierName ?? '').toLowerCase()))
+      .filter(s => s && s.trackingNumber && !isDigitalCarrier(s.carrierName, X))
       .map(s => String(s.trackingNumber)),
   )];
   const row: CostcoOrderRow = {
@@ -133,13 +147,59 @@ export function mapOrderDetails(o: CostcoOrderDetails | null | undefined): Costc
     shippingCost: 0,
     shippingAddress: costcoShipAddress(o.shipToAddress),
     trackingNumbers: tracking,
-    sourceUrl: `https://www.costco.com/myaccount/#/app/${COSTCO_APP_ID}/orderdetails/${o.orderNumber}`,
+    sourceUrl: costcoOrderUrl(String(o.orderNumber), X),
   };
   const last4 = costcoCardLast4(o.orderPayment);
   if (last4) row.paymentLast4 = last4;
   const sub = costcoMerchandiseSubtotal(o);
   if (sub != null) row.merchandiseSubtotal = sub;
   return row;
+}
+
+// ── getOnlineOrders (order list) -> tracker row ──
+// The record shape is the one labels.ordersQuery asks for (its aliases map
+// Costco's field names onto it), which is also what the page's own list holds.
+
+export interface BcShipment { trackingNumber: string; carrierName: string }
+export interface BcLineItem { itemDescription: string; status: string; carrierItemCategory: string; shipment: BcShipment[] }
+export interface BcOrder {
+  orderHeaderId: string;
+  orderPlacedDate: string;
+  orderNumber: string;
+  orderTotal: number;
+  status: string;
+  orderLineItems: BcLineItem[];
+}
+
+/** One order-list record as a tracker row; null for a cancelled order. */
+export function mapListOrder(o: BcOrder, X: ResolvedScrape = S()): CostcoOrderRow | null {
+  if (isSkipped(o.status, X)) return null;
+
+  const activeItems = o.orderLineItems.filter(li => !isSkipped(li.status, X));
+
+  const descriptions = [...new Set(
+    activeItems.map(li => li.itemDescription?.trim()).filter(Boolean),
+  )];
+  const itemDescription = descriptions.join(', ').slice(0, 200);
+
+  const tracking = [...new Set(
+    activeItems
+      .flatMap(li => li.shipment ?? [])
+      .filter(s => s.trackingNumber && !isDigitalCarrier(s.carrierName, X))
+      .map(s => s.trackingNumber),
+  )];
+
+  return {
+    platform: 'Costco',
+    orderNumber: o.orderNumber,
+    orderDate: (o.orderPlacedDate ?? '').split('T')[0],
+    itemDescription,
+    cost: o.orderTotal,
+    shippingCost: 0,
+    shippingAddress: '',
+    trackingNumbers: tracking,
+    sourceUrl: costcoOrderUrl(o.orderNumber, X),
+  };
 }
 
 // ── What gets reported to the tracker ──

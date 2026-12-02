@@ -14,6 +14,7 @@ const contentEntries = {
   'content/amazon': 'src/content/amazon.ts',
   'content/walmart': 'src/content/walmart.ts',
   'content/costco': 'src/content/costco.ts',
+  'content/costco-config': 'src/content/costco-config.ts',
   'content/bigskybuyers': 'src/content/bigskybuyers.ts',
   'content/cashbackmonitor': 'src/content/cashbackmonitor.ts',
   'content/group-links': 'src/content/group-links.ts',

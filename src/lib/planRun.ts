@@ -7,10 +7,11 @@
 // eGift-specific parts (reading a card, the sequence checks, the post body, the end test) are a small
 // hook table keyed by plan name (`planHooks`), not generic JSON.
 import {
-  CLICK_DENY_SOURCE, PLAN_ENDPOINTS, effectiveLimits, effectiveTiming,
+  CLICK_DENY_SOURCE, effectiveLimits, effectiveTiming,
   type ClickSpec, type Cond, type FillSpec, type Plan, type PlanPage, type ProbeReq, type ProbeRes, type ReadRes, type ReadSpec, type Step,
   type WaitStep,
 } from './stepPlan.ts';
+import { endpointPath, hostDenied } from './plan2.ts';
 import {
   BOT_HOLD_MS, MAX_CARDS, botHold, egiftErrorCode, egiftPostBody, egiftReport, readCard, titleFor,
   type CardPatterns, type EgiftCard, type EgiftFailure, type EgiftOpened, type EgiftReport,
@@ -126,7 +127,8 @@ const MAX_TRACE = 800;
 function hostOk(url: string, hosts: string[]): boolean {
   try {
     const u = new URL(url);
-    return u.protocol === 'https:' && !u.username && !u.password && hosts.includes(u.hostname.toLowerCase());
+    const h = u.hostname.toLowerCase();
+    return u.protocol === 'https:' && !u.username && !u.password && hosts.includes(h) && !hostDenied(h);
   } catch { return false; }
 }
 
@@ -330,7 +332,8 @@ export async function runPlan(
           body = b;
         }
         let ok = false;
-        try { ok = await driver.post(PLAN_ENDPOINTS[step.to], body); } catch { ok = false; }
+        const path = endpointPath(step.to);
+        try { ok = !!path && await driver.post(path, body); } catch { ok = false; }
         if (!ok) return { flow: failFlow(step.else ?? 'save-failed', step.id) };
         st.saved++;
         hook.afterPost(vars, st);

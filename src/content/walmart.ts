@@ -2,6 +2,7 @@ import { getSettings, setLastSync } from '../lib/storage';
 import { pushOrders } from '../lib/api';
 import type { ScrapedOrder, SyncMessage } from '../lib/types';
 import { getScrape, initScrapeConfig } from '../lib/scrapeConfig';
+import { firstGroup, groupAddress, groupItemName, hasOrderMarker, nextDataOrder, orderGrandTotal } from '../lib/walmartData';
 import { realClick } from '../lib/realClickContent';
 
 console.log('[WM] content script loaded', location.href);
@@ -206,24 +207,19 @@ async function fetchOrderDetail(orderNumber: string, orderUrl: string): Promise<
     const doc = new DOMParser().parseFromString(html, 'text/html');
 
     // Parse __NEXT_DATA__ JSON — Walmart SSR-embeds the full order in this script tag.
-    // Structure: props.pageProps.initialData.data.order
-    //   cost:    order.priceDetails.grandTotal.value  (number)
-    //   groups:  order[groups_XXXX][0].items[0].productInfo.name
-    //   address: order[groups_XXXX][0].deliveryAddress.address.addressString
+    // The paths (order, groups, address, item name, grand total) are scrape-config
+    // walmart labels; see src/lib/walmartData.ts.
     let address = '';
     const nextDataEl = doc.querySelector(S.selectors.nextData);
     let ndOrder: Record<string, unknown> | null = null;
     if (nextDataEl?.textContent) {
       try {
         const nd = JSON.parse(nextDataEl.textContent);
-        ndOrder = (nd?.props?.pageProps?.initialData?.data?.order as Record<string, unknown>) ?? null;
+        ndOrder = nextDataOrder(nd, S);
         if (ndOrder) {
-          // Find the versioned groups key (e.g. groups_2101)
-          const groupsKey = Object.keys(ndOrder).find(k => k.startsWith(S.labels.groupsKeyPrefix));
-          const firstGroup = groupsKey ? (ndOrder[groupsKey] as unknown[])?.[0] as Record<string, unknown> : null;
-          // Address
-          const addrStr = (firstGroup?.deliveryAddress as Record<string, unknown>)?.address as Record<string, unknown>;
-          if (addrStr?.addressString) address = String(addrStr.addressString);
+          // Address, from the first (versioned, e.g. groups_2101) group
+          const a = groupAddress(firstGroup(ndOrder, S), S);
+          if (a) address = a;
         }
       } catch { /* ignore */ }
     }
@@ -287,7 +283,7 @@ async function fetchOrderDetail(orderNumber: string, orderUrl: string): Promise<
     const jsonDatePats = () => [rx('jsonOrderDate'), rx('jsonPlacedDate'), rx('jsonOrderPlacedDate'), rx('jsonCreatedDate')];
     for (const sm of scriptMatches) {
       const s = sm[1];
-      if (!s.includes('orderDate') && !s.includes('placedDate') && !s.includes('totalAmount') && !s.includes('financeTotal')) continue;
+      if (!hasOrderMarker(s, S)) continue;
       try {
         const parsed = JSON.parse(s);
         const str = JSON.stringify(parsed);
@@ -311,17 +307,11 @@ async function fetchOrderDetail(orderNumber: string, orderUrl: string): Promise<
 
     // Use ndOrder (already parsed above) to extract cost, item, and date via direct navigation
     if (ndOrder) {
-      // Cost: order.priceDetails.grandTotal.value
-      if (cost == null) {
-        const gt = ((ndOrder.priceDetails as Record<string, unknown>)?.grandTotal as Record<string, unknown>);
-        if (gt?.value != null) cost = Number(gt.value);
-      }
-      // Item: first group → first item → productInfo.name
+      // Cost: labels.grandTotalPath
+      if (cost == null) cost = orderGrandTotal(ndOrder, S);
+      // Item: first group → labels.groupItemNamePath
       if (!itemDescription) {
-        const groupsKey = Object.keys(ndOrder).find(k => k.startsWith(S.labels.groupsKeyPrefix));
-        const firstGroup = groupsKey ? (ndOrder[groupsKey] as unknown[])?.[0] as Record<string, unknown> : null;
-        const firstItem = (firstGroup?.items as unknown[])?.[0] as Record<string, unknown>;
-        const name = (firstItem?.productInfo as Record<string, unknown>)?.name as string | undefined;
+        const name = groupItemName(firstGroup(ndOrder, S), S);
         if (name) itemDescription = name.slice(0, 120);
       }
       // Date

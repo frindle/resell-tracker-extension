@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BASE_DENY_WORDS, CAPABILITIES, INTERPRETER_VERSION, STEP_NAMES, checkInputs, clickDenied2, denySource, fillDenied, mergeReads, sniffFile, unavailableReason,
-  urlOnHosts, validatePlan2, sameSite, type Plan2,
+  urlOnHosts, validatePlan2, sameSite, endpointPath, hostDenied, onTrackerSite, ENDPOINT_DENY, HOST_DENY_SUFFIXES, type Plan2,
 } from '../src/lib/plan2.ts';
 import { BUNDLED_PLANS, validatePlanFile } from '../src/lib/stepPlan.ts';
 import { NEGOTIATION_QUERY } from '../src/lib/planRemote.ts';
@@ -92,6 +92,60 @@ test('hosts: public https only, steps cannot leave the plan hosts', () => {
   assert.equal(sameSite('a.example.com', 'a.example.org'), false);
 });
 
+test('host denylist: bundled, a signed plan cannot name or reach a host on it', () => {
+  for (const h of [
+    'github.com', 'raw.githubusercontent.com', 'chromewebstore.google.com', 'addons.mozilla.org',
+    'accounts.google.com', 'mail.google.com', 'login.live.com', 'appleid.apple.com', 'outlook.com', 'mail.proton.me',
+    'vault.bitwarden.com', 'my.1password.com', 'www.paypal.com', 'secure.chase.com', 'www.americanexpress.com',
+    'online.examplebank.com', 'www.bankofexample.com', 'my.example.bank', 'www.examplecreditunion.org',
+    'login.example.com', 'signin.example.com', 'sso.example.com', 'auth.example.com', 'accounts.example.com',
+    'webmail.example.com', 'pay.example.com', 'checkout.example.com', 'wallet.example.com', 'www.example.gov',
+  ]) {
+    assert.equal(hostDenied(h), true, h);
+    bad(base({ hosts: ['shop.example.com', h] }), /bundled denylist/);
+    assert.equal(urlOnHosts(`https://${h}/a`, [h]), false, h);
+  }
+  for (const h of ['shop.example.com', 'www.amazon.com', 'www.fedex.com', 'www.ups.com', 'tools.usps.com', 'www.memberedelivery.com', 'secure.example.com', 'store.google.com', 'www.apple.com', 'www.microsoft.com']) {
+    assert.equal(hostDenied(h), false, h);
+  }
+  assert.equal(hostDenied('ACCOUNTS.GOOGLE.COM'), true);
+  assert.equal(hostDenied('notgithub.com'), false);
+  assert.ok(HOST_DENY_SUFFIXES.length > 50);
+});
+
+test('the tracker and its site are never a plan target (a run-time rule: only the run knows the tracker)', () => {
+  assert.equal(onTrackerSite('tracker.example.net', 'tracker.example.net'), true);
+  assert.equal(onTrackerSite('files.example.net', 'tracker.example.net'), true);
+  assert.equal(onTrackerSite('shop.example.com', 'tracker.example.net'), false);
+  assert.equal(onTrackerSite('shop.example.com', ''), false);
+  assert.equal(onTrackerSite('shop.example.com', '192.168.1.20'), false);
+  assert.equal(onTrackerSite('shop.example.com', 'localhost'), false);
+  assert.equal(urlOnHosts('https://files.example.net/a', ['files.example.net'], 'tracker.example.net'), false);
+  assert.equal(urlOnHosts('https://files.example.net/a', ['files.example.net'], 'tracker.example.org'), true);
+  const plan = { hosts: ['files.example.net'], inputs: { page: { type: 'url' } } } as unknown as Pick<Plan2, 'hosts' | 'inputs'>;
+  assert.equal(checkInputs(plan, { page: 'https://files.example.net/a' }, 'tracker.example.net').ok, false);
+  assert.equal(checkInputs(plan, { page: 'https://files.example.net/a' }, 'tracker.example.org').ok, true);
+});
+
+test('endpoints: a post names an endpoint, the path is always one segment under /api/extension/', () => {
+  assert.equal(endpointPath('result'), '/api/extension/plan-result');
+  assert.equal(endpointPath('egift'), '/api/extension/egift');
+  assert.equal(endpointPath('carrier-page'), '/api/extension/carrier-page');
+  for (const n of ['', 'a/b', '/x', '../x', 'a..b', 'a.b', 'A', 'a_b', '-a', 'a-', 'a--b', '1a', 'a b', 'a?x=1', 'a#b', 'a%2fb', 'https://evil.example.org/x', 'x'.repeat(41), null, 7, ['a']]) {
+    assert.equal(endpointPath(n), null, String(n));
+  }
+  for (const n of ENDPOINT_DENY) assert.equal(endpointPath(n), null, n);
+  const post = (to: string, over: Record<string, unknown> = {}) => base(over, [{ id: 'o', do: 'post', to, data: { a: 1 } }]);
+  assert.deepEqual(ok(post('result')), { ok: true });
+  assert.deepEqual(ok(post('egift')), { ok: true });
+  // A name older extensions do not know needs minInterpreter 4, so they report "too old" instead of "invalid".
+  bad(post('carrier-page'), /needs minInterpreter 4/);
+  bad(post('carrier-page', { minInterpreter: 3 }), /needs minInterpreter 4/);
+  assert.deepEqual(ok(post('carrier-page', { minInterpreter: 4 })), { ok: true });
+  for (const to of ['pair', 'commands', 'plans', 'scrape-config', 'plan-result', 'a/b', '../admin']) bad(post(to, { minInterpreter: 4 }), /not an endpoint name/);
+  assert.ok(INTERPRETER_VERSION >= 4);
+});
+
 test('strict: unknown keys, unknown steps, duplicate ids, unset refs, break outside each', () => {
   bad(base({ extra: 1 }), /unknown key/);
   bad(base({}, [{ id: 'o', do: 'eval', code: 'x' }]), /unknown step/);
@@ -102,7 +156,7 @@ test('strict: unknown keys, unknown steps, duplicate ids, unset refs, break outs
   bad(base({}, [{ id: 'o', do: 'click', selector: '#a', else: 'Bad Code' }]), /failure code/);
   bad(base({}, [{ id: 'o', do: 'wait', until: { exists: '#a', text: 'b' } }]), /exactly one/);
   bad(base({}, [{ id: 'o', do: 'read', fields: { a: { selector: 'h1', regex: '(' } }, into: 'r' }]), /regex/);
-  bad(base({}, [{ id: 'o', do: 'post', to: 'https://evil.example.org/x' }]), /not a known endpoint/);
+  bad(base({}, [{ id: 'o', do: 'post', to: 'https://evil.example.org/x' }]), /not an endpoint name/);
   bad(base({}, [{ id: 'o', do: 'fetch', url: 'https://shop.example.com/a', headers: { cookie: 'x' }, into: 'f' }]), /not allowed/);
   bad(base({}, [{ id: 'o', do: 'post', to: 'egift', files: [{ role: 'a', from: 'x' }] }]), /only go to result/);
 });

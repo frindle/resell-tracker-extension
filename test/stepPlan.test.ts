@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import PLANS from '../src/lib/plans.default.json' with { type: 'json' };
 import {
-  BUNDLED_PLANS, PLAN_CAPS, PLAN_ENDPOINTS, PLAN_HOST_ALLOWLIST, clickDenied, effectiveLimits, validatePlan, validatePlanFile,
+  BUNDLED_PLANS, PLAN_CAPS, clickDenied, effectiveLimits, validatePlan, validatePlanFile,
 } from '../src/lib/stepPlan.ts';
-import { EGIFT_HOSTS } from '../src/lib/egiftCommand.ts';
+import { endpointPath } from '../src/lib/plan2.ts';
 
 type P = Record<string, any>;
 const fresh = (): P => structuredClone((PLANS as P).plans.costcoEgift);
@@ -18,8 +18,7 @@ test('the bundled costcoEgift plan validates and is loaded', () => {
   assert.deepEqual(validatePlan(fresh()), { ok: true });
   assert.ok(BUNDLED_PLANS?.plans.costcoEgift);
   assert.equal(BUNDLED_PLANS?.version, 2);
-  assert.deepEqual(PLAN_HOST_ALLOWLIST, EGIFT_HOSTS);
-  assert.equal(PLAN_ENDPOINTS.egift, '/api/extension/egift');
+  assert.equal(endpointPath('egift'), '/api/extension/egift');
 });
 
 test('rejects an unknown step and unknown keys', () => {
@@ -31,9 +30,17 @@ test('rejects an unknown step and unknown keys', () => {
   assert.match(reason(r), /unknown key/);
 });
 
-test('rejects a host outside the bundled allowlist, or none', () => {
-  const p = fresh(); p.hosts = ['www.memberedelivery.com', 'evil.example.com'];
-  assert.match(reason(p), /outside the bundled allowlist/);
+test('hosts are the plan\'s own: public, off the bundled denylist, at least one', () => {
+  const p = fresh(); p.hosts = ['www.memberedelivery.com', 'gift.example.com'];
+  assert.deepEqual(validatePlan(p), { ok: true });
+  for (const h of ['localhost', '10.0.0.1', 'nas.local']) {
+    const l = fresh(); l.hosts = ['www.memberedelivery.com', h];
+    assert.match(reason(l), /public hostname/, h);
+  }
+  for (const h of ['accounts.google.com', 'www.paypal.com', 'online.examplebank.com', 'raw.githubusercontent.com', 'login.example.com', 'mail.example.com']) {
+    const d = fresh(); d.hosts = ['www.memberedelivery.com', h];
+    assert.match(reason(d), /bundled denylist/, h);
+  }
   const q = fresh(); q.hosts = [];
   assert.match(reason(q), /hosts/);
 });
@@ -55,11 +62,13 @@ test('fill and open take command inputs only, never a page read', () => {
   assert.match(reason(undeclared), /does not declare/);
 });
 
-test('post goes only to a named, bundled endpoint with $variable values', () => {
-  const p = fresh(); step(p, 'cardPost').to = 'amazon';
-  assert.match(reason(p), /not a known endpoint/);
-  const q = fresh(); step(q, 'cardPost').to = '/api/anything';
-  assert.match(reason(q), /not a known endpoint/);
+test('post goes only to an endpoint name (never a path) with $variable values', () => {
+  const p = fresh(); step(p, 'cardPost').to = 'gift-page';
+  assert.deepEqual(validatePlan(p), { ok: true });
+  for (const to of ['/api/anything', '../admin', 'a/b', 'egift/x', 'Egift', 'e.gift', 'https://evil.example.org/x', 'pair', 'commands', 'plans', 'scrape-config']) {
+    const q = fresh(); step(q, 'cardPost').to = to;
+    assert.match(reason(q), /not an endpoint name/, to);
+  }
   const r = fresh(); step(r, 'cardPost').body = { card: 'literal text' };
   assert.match(reason(r), /must be a \$variable/);
 });
@@ -112,7 +121,7 @@ test('plan file: version, shape, and one bad plan rejects the file', () => {
   assert.equal(validatePlanFile(PLANS).ok, true);
   assert.equal(validatePlanFile({ version: 0, plans: {} }).ok, false);
   assert.equal(validatePlanFile({ version: 1, plans: {}, extra: 1 }).ok, false);
-  const bad = { version: 1, plans: { costcoEgift: { ...fresh(), hosts: ['evil.example.com'] } } };
+  const bad = { version: 1, plans: { costcoEgift: { ...fresh(), hosts: ['www.examplebank.com'] } } };
   const r = validatePlanFile(bad);
   assert.equal(r.ok, false);
   assert.equal(validatePlanFile(null).ok, false);
