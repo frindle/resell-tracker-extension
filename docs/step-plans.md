@@ -148,7 +148,34 @@ with plain-HTTP traffic to the tracker, could click Cancel on an Amazon order. T
    allowed host and is out of scope for v1.
 5. v2: signed plans (extension side built; public key in `planKey.ts`).
 
+## Format 2: generic plans (1.8.0)
+
+A format-2 plan (`"format": 2`) names its own `hosts`, typed `inputs` and `steps`. Hosts come from the
+signed file (manifest `host_permissions` is `https://*/*`), so a new merchant needs no release. The
+steps are `open navigate wait click fill select key scroll read image pdf fetch download set if each
+break stop post fail`. `post` with `to: "result"` sends `{commandId, plan, planVersion, data, files}`
+to the tracker's `/api/extension/plan-result`, where a handler keyed by plan name takes over. A plan
+file may map a command type to a plan (`commands: {FETCH_RETURN_LABEL: "amazonReturnLabel"}`); a
+command that cannot run its plan falls back to the built-in runner. `RUN_PLAN` `{plan, inputs}` runs
+any plan by name.
+
+Hard rules no plan can override: password and payment-card inputs are never filled; controls labelled
+place order, buy, pay, checkout, transfer, withdraw, send money, delete, cancel order or sign out are
+never clicked (a plan may add words, never remove any); no cookie or storage reads; a value read from
+one site is never put in a URL or body for another site; files are checked by magic bytes and size.
+
+Negotiation: the plan fetch carries `interp` and `steps`. A plan with `minInterpreter` or `needs` the
+extension lacks is marked unavailable, not rejected.
+
+### Add a merchant or flow (no extension release)
+
+1. Write the plan in `config/plans.json` (tracker): `hosts`, `inputs`, `steps`, ending in a `post` to
+   `result` (or `egift`). Bump `version`. The signing workflow signs it on merge.
+2. If the result needs saving, add a handler for the plan name in the tracker's plan-result registry.
+3. Queue it with `RUN_PLAN {plan, inputs}`, or map an existing command type under `commands`.
+4. Deploy the tracker. Extensions pick the plan up on their next plan fetch.
+
 ## Still a release
 
-A new host or permission, a new step or condition type, an interpreter bug, and changes to the
-safety caps.
+A bug in the interpreter, a new step or condition type, a new permission, and changes to the hard
+rules or safety caps. Not a release: a new host, merchant, flow or page format.

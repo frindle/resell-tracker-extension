@@ -3,8 +3,11 @@ const fs = require('fs');
 const path = require('path');
 
 const watch = process.argv.includes('--watch');
-const target = process.argv.includes('--firefox') ? 'firefox' : 'chrome';
-const outdir = target === 'firefox' ? 'dist-firefox' : 'dist';
+// Chrome and Brave only (1.8.0): plans name their own hosts, which needs the https://*/* host permission, and
+// Firefox treats host access as opt-in. Firefox builds are gone.
+if (process.argv.includes('--firefox')) { console.error('Firefox builds were dropped in 1.8.0 (Chrome and Brave only).'); process.exit(1); }
+const target = 'chrome';
+const outdir = 'dist';
 
 const backgroundEntry = { 'background': 'src/background/index.ts' };
 const contentEntries = {

@@ -6,8 +6,8 @@
     return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
   };
   var __export = (target, all) => {
-    for (var name in all)
-      __defProp(target, name, { get: all[name], enumerable: true });
+    for (var name2 in all)
+      __defProp(target, name2, { get: all[name2], enumerable: true });
   };
 
   // src/lib/storage.ts
@@ -49,6 +49,147 @@
       };
     }
   });
+
+  // src/lib/pageDiag.ts
+  var MAX_ITEMS = 12;
+  var MAX_IMAGES = 10;
+  var MAX_TOKENS = 16;
+  var MAX_READ = 2e3;
+  var UI_WORDS = new Set(`
+a about account add address all amazon an and are as at back bag buy by cancel cancelled captcha card cards cart carrier
+change check checkout click close code complete confirm contact continue copy costco create deliver delivered delivery
+details done download drop dropoff edit email enter error estimated exception expected fedex for from gift go help here
+history home how if image in info is it item items label labels left link load loading log login manage my need new
+next no not of off on open or order orders out package page password pay payment pending pickup please print privacy
+problem qr question questions receipt redeem refund remove replace request required resend reset retry return returns
+review rma save search secure see select send service shipment shipped shipping sign signin signout sorry status step
+submit support terms thank thanks the this to today track tracker tracking try unable update ups usps use verify view
+visit wait we welcome what when where which with yes you your
+`.split(/\s+/).filter(Boolean));
+  var PATH_WORDS = new Set(`
+account accounts api asin bag buy cart checkout css details dp gp history label labels order orders progress receipt
+returns return rma shipment track tracking your yourorders ship status help ref handler widgets images captcha ap signin
+product products print pdf qr media store stores package packages delivery deliveries gift egift redeem css js
+`.split(/\s+/).filter(Boolean));
+  var KEEP_HOST_RE = /(?:^|\.)(?:amazon\.(?:com|ca|co\.uk|de|fr|it|es|co\.jp|in|com\.au|com\.mx)|amazonaws\.com|media-amazon\.com|ssl-images-amazon\.com|cloudfront\.net|fedex\.com|ups\.com|usps\.com)$/;
+  var FILE_EXT = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "html", "js", "css"]);
+  function shapeText(text, maxTokens = MAX_TOKENS) {
+    const out = [];
+    for (const raw of String(text ?? "").slice(0, MAX_READ).split(/\s+/)) {
+      const bare = raw.replace(/^[^\p{L}\p{N}$]+|[^\p{L}\p{N}]+$/gu, "");
+      if (!bare) continue;
+      let k;
+      if (/^[\p{N}$.,:/#-]+$/u.test(bare) && /\d/.test(bare)) k = bare.replace(/\d/g, "0");
+      else if (/\d/.test(bare) || bare.includes("@") || /^https?:/i.test(bare)) k = "<w>";
+      else k = UI_WORDS.has(bare.toLowerCase()) ? bare.toLowerCase() : "<w>";
+      if (k === "<w>" && out[out.length - 1] === "<w>") out[out.length - 1] = "<w>+";
+      else if (k === "<w>" && out[out.length - 1] === "<w>+") continue;
+      else out.push(k);
+      if (out.length >= maxTokens) break;
+    }
+    return out.join(" ");
+  }
+  function shapeHost(host) {
+    const h = String(host ?? "").toLowerCase();
+    return /^[a-z0-9.-]{3,100}$/.test(h) && KEEP_HOST_RE.test(h) ? h : "<host>";
+  }
+  function shapePath(pathname) {
+    const p = String(pathname ?? "").split(/[?#]/)[0];
+    const segs = p.split("/").filter(Boolean).slice(0, 8).map((seg) => {
+      const m = /^([a-z][a-z-]{0,23})(?:\.([a-z]{2,4}))?$/.exec(seg.toLowerCase());
+      if (!m) return "<id>";
+      if (!m[1].split("-").every((w) => PATH_WORDS.has(w) || UI_WORDS.has(w))) return "<id>";
+      return m[2] && FILE_EXT.has(m[2]) ? `${m[1]}.${m[2]}` : m[2] ? `${m[1]}.<w>` : m[1];
+    });
+    return "/" + segs.join("/");
+  }
+  function parts(url) {
+    try {
+      const u = new URL(String(url ?? ""));
+      return { host: u.hostname, path: u.pathname };
+    } catch {
+      return { host: "", path: String(url ?? "").startsWith("/") ? String(url) : "" };
+    }
+  }
+  var list = (v) => (Array.isArray(v) ? v : []).slice(0, MAX_ITEMS * 2).map((x) => shapeText(x)).filter(Boolean).slice(0, MAX_ITEMS);
+  function buildDiag(raw) {
+    const r = raw ?? {};
+    const images = (Array.isArray(r.images) ? r.images : []).slice(0, MAX_IMAGES).map((im) => {
+      const { host, path } = parts(im?.src);
+      return { alt: shapeText(im?.alt, 12), host: shapeHost(host), path: shapePath(path) };
+    });
+    return {
+      path: shapePath(parts(r.url).path),
+      title: shapeText(r.title),
+      headings: list(r.headings),
+      buttons: list(r.buttons),
+      links: list(r.links),
+      labels: list(r.labels),
+      images
+    };
+  }
+  function readRawPage(doc = document) {
+    const texts = (sel, max) => {
+      const out = [];
+      const nodes = doc.querySelectorAll(sel);
+      for (let i = 0; i < nodes.length && out.length < max; i++) {
+        const n = nodes[i];
+        const t = (n.getAttribute("aria-label") || n.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200);
+        if (t) out.push(t);
+      }
+      return out;
+    };
+    const images = [];
+    const imgs = doc.querySelectorAll("img");
+    for (let i = 0; i < imgs.length && images.length < 10; i++) {
+      const im = imgs[i];
+      const src = im.getAttribute("src") || "";
+      if (src && !src.startsWith("data:")) images.push({ alt: (im.getAttribute("alt") || "").slice(0, 200), src: src.slice(0, 500) });
+    }
+    return {
+      url: String(doc.location?.href ?? ""),
+      title: String(doc.title ?? "").slice(0, 200),
+      headings: texts("h1,h2,h3", 12),
+      buttons: texts('button,[role="button"],input[type="submit"],input[type="button"]', 12),
+      links: texts("a[href]", 12),
+      labels: texts("label", 12),
+      images
+    };
+  }
+
+  // src/background/diagCapture.ts
+  var last = null;
+  var CAPTURE_MS = 3e3;
+  async function captureDiag(tabId) {
+    if (tabId == null) return;
+    try {
+      let timer;
+      const res = await Promise.race([
+        chrome.scripting.executeScript({ target: { tabId }, func: readRawPage, injectImmediately: true }),
+        new Promise((done) => {
+          timer = setTimeout(() => done(null), CAPTURE_MS);
+        })
+      ]).finally(() => clearTimeout(timer));
+      const raw = res?.[0]?.result;
+      if (raw) last = buildDiag(raw);
+    } catch {
+    }
+  }
+  function clearDiag() {
+    last = null;
+  }
+  function takeDiag() {
+    const d = last;
+    last = null;
+    return d;
+  }
+  function withDiag(result) {
+    const diag = takeDiag();
+    if (!diag) return result;
+    if (typeof result === "string") return { error: result, diag };
+    if (result && typeof result === "object" && !Array.isArray(result)) return { ...result, diag };
+    return result;
+  }
 
   // src/lib/tracker-script.ts
   var TRACKER_SCRIPT_ID = "tracker-status";
@@ -300,12 +441,12 @@
       for (const cat of SCRAPE_CATEGORIES) {
         const group = siteRaw[cat];
         if (!isPlainObject(group)) return fail(`site "${siteKey}": ${cat} must be an object`);
-        for (const [name, value] of Object.entries(group)) {
-          const where = `${siteKey}.${cat}.${name}`;
-          if (!NAME_RE.test(name)) return fail(`bad entry name "${where}"`);
+        for (const [name2, value] of Object.entries(group)) {
+          const where = `${siteKey}.${cat}.${name2}`;
+          if (!NAME_RE.test(name2)) return fail(`bad entry name "${where}"`);
           if (cat === "timeoutsMs") {
             if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_MS) return fail(`${where} must be an integer 0..${MAX_MS}`);
-            site.timeoutsMs[name] = value;
+            site.timeoutsMs[name2] = value;
             continue;
           }
           if (typeof value !== "string") return fail(`${where} must be a string`);
@@ -317,7 +458,7 @@
               return fail(`${where} is not a valid regex`);
             }
           }
-          site[cat][name] = value;
+          site[cat][name2] = value;
         }
       }
       sites[siteKey] = site;
@@ -452,8 +593,8 @@
       patterns: { ...def?.patterns, ...cur?.patterns },
       urls: { ...def?.urls, ...cur?.urls },
       timeoutsMs: { ...def?.timeoutsMs, ...cur?.timeoutsMs },
-      regex(name, flags) {
-        return compile(out.patterns[name], flags) ?? compile(def?.patterns[name], flags) ?? new RegExp("(?!)", flags && flags.replace(/[uv]/g, ""));
+      regex(name2, flags) {
+        return compile(out.patterns[name2], flags) ?? compile(def?.patterns[name2], flags) ?? new RegExp("(?!)", flags && flags.replace(/[uv]/g, ""));
       }
     };
     resolved.set(siteKey, out);
@@ -507,13 +648,13 @@
   function summarizeResult(r) {
     if (r.blocked) return "ignored (sign-in or block page)";
     if (r.parseFailed) return "could not parse page";
-    const parts = [];
+    const parts2 = [];
     const verb = r.mode === "compare" ? ["would create", "would update"] : ["new", "updated"];
-    if (r.created) parts.push(`${r.created} ${verb[0]}`);
-    if (r.updated) parts.push(`${r.updated} ${verb[1]}`);
-    if (r.unchanged) parts.push(`${r.unchanged} unchanged`);
-    if (r.discrepancies) parts.push(`${r.discrepancies} needs review`);
-    const text = parts.length ? parts.join(", ") : "nothing found";
+    if (r.created) parts2.push(`${r.created} ${verb[0]}`);
+    if (r.updated) parts2.push(`${r.updated} ${verb[1]}`);
+    if (r.unchanged) parts2.push(`${r.unchanged} unchanged`);
+    if (r.discrepancies) parts2.push(`${r.discrepancies} needs review`);
+    const text = parts2.length ? parts2.join(", ") : "nothing found";
     return r.mode === "compare" ? `${text} (compare only)` : text;
   }
 
@@ -842,16 +983,16 @@
             seenLists.add(listUrl);
             const out = await visit(listUrl);
             if (!out) break;
-            const list = out.kind === "result" ? out.result.list : void 0;
-            for (const n of list?.needs ?? []) {
+            const list2 = out.kind === "result" ? out.result.list : void 0;
+            for (const n of list2?.needs ?? []) {
               const key = digitsOf(n.orderNumber);
               if (!needs.has(n.orderNumber)) needs.set(n.orderNumber, n);
               if (n.detailUrl && classifyAmazonUrl(n.detailUrl) !== "detail") continue;
               if (!targets.has(key)) targets.set(key, { orderNumber: n.orderNumber, url: n.detailUrl, stages: [] });
             }
-            if (!list || list.reachedWindow || list.allComplete || !list.nextUrl) break;
-            if (plan && list.anyKnown) break;
-            listUrl = list.nextUrl;
+            if (!list2 || list2.reachedWindow || list2.allComplete || !list2.nextUrl) break;
+            if (plan && list2.anyKnown) break;
+            listUrl = list2.nextUrl;
           }
         }
         if (sum.status === "done") {
@@ -1077,6 +1218,7 @@
       return waiter ?? { kind: "timeout" };
     },
     async closeTab(tabId) {
+      await captureDiag(tabId);
       if (runWindowId !== null) await chrome.windows.remove(runWindowId);
       else await chrome.tabs.remove(tabId);
     },
@@ -1147,7 +1289,7 @@
   }
 
   // src/background/carrierRun.ts
-  var MAX_ITEMS = 5;
+  var MAX_ITEMS2 = 5;
   var MAX_TEXT = 2e5;
   var POLL_MS = 2e3;
   var WAIT_MS = 4e4;
@@ -1177,7 +1319,7 @@
     if (!p || !Array.isArray(p.items)) return { error: "bad payload" };
     if (userId && p.userId != null && String(p.userId) !== String(userId)) return { error: "command is for another user" };
     const items = [];
-    for (const it of p.items.slice(0, MAX_ITEMS)) {
+    for (const it of p.items.slice(0, MAX_ITEMS2)) {
       const c = it?.carrier;
       const n = String(it?.trackingNumber ?? "").replace(/\s+/g, "").toUpperCase();
       if ((c === "fedex" || c === "ups") && /^[A-Z0-9]{8,40}$/.test(n)) items.push({ carrier: c, trackingNumber: n });
@@ -1238,12 +1380,17 @@
       tabId = tab.id;
       if (tabId == null) return { ok: false, reason: `${item.carrier} tab failed to open` };
       const { text, blocked } = await readWhenReady(tabId, ready, opts.waitMs, opts.pollMs);
-      if (!text) return { ok: false, reason: await timeoutReason(tabId, item, blocked) };
+      if (!text) {
+        await captureDiag(tabId);
+        return { ok: false, reason: await timeoutReason(tabId, item, blocked) };
+      }
       const r = await post({ carrier: item.carrier, trackingNumber: item.trackingNumber, url, text });
+      if (!r.ok) await captureDiag(tabId);
       return r.ok ? { ok: true } : { ok: false, reason: `${item.carrier} tracker answered ${r.status}` };
     } catch (e) {
-      const name = e instanceof Error && e.name ? e.name : typeof e;
-      return { ok: false, reason: `${item.carrier} error ${name}`.slice(0, 60) };
+      await captureDiag(tabId);
+      const name2 = e instanceof Error && e.name ? e.name : typeof e;
+      return { ok: false, reason: `${item.carrier} error ${name2}`.slice(0, 60) };
     } finally {
       if (tabId != null) await chrome.tabs.remove(tabId).catch(() => {
       });
@@ -1311,10 +1458,10 @@
       }
     };
   }
-  function egiftErrorCode(step2, err) {
+  function egiftErrorCode(step3, err) {
     const m = err instanceof Error ? err.message : typeof err === "string" ? err : "";
     const kind = /chrome-error:|error page/i.test(m) ? "error-page" : /cannot access|permission/i.test(m) ? "permission" : /no tab with id|tab was closed|tabs cannot be edited/i.test(m) ? "tab-gone" : /frame with id|frame was removed|navigat/i.test(m) ? "navigated" : /failed to fetch|networkerror|load failed/i.test(m) ? "network" : null;
-    return kind ? `error-${step2}-${kind}` : `error-${step2}`;
+    return kind ? `error-${step3}-${kind}` : `error-${step3}`;
   }
   function parseEgiftPayload(raw, userId) {
     let p;
@@ -1369,14 +1516,14 @@
       const t = (v ?? "").trim().replace(/\s+/g, " ");
       return t && ok.test(t) ? t : null;
     };
-    const code2 = cell(page.code, p.codeValue) ?? p.code.exec(text)?.[1] ?? null;
-    if (!code2) return null;
+    const code3 = cell(page.code, p.codeValue) ?? p.code.exec(text)?.[1] ?? null;
+    if (!code3) return null;
     const pin = cell(page.pin, p.pinValue) ?? p.pin.exec(text)?.[1] ?? null;
     const seq = p.sequence.exec(page.counter ?? "") ?? p.sequence.exec(text);
     return {
       index: seq ? Number(seq[1]) : 1,
       total: seq ? Number(seq[2]) : 1,
-      code: code2,
+      code: code3,
       pin,
       value: amountOf(text, p.amount)
     };
@@ -1471,7 +1618,7 @@
     };
   }
   function pageText(c) {
-    const rx2 = (src, flags) => {
+    const rx3 = (src, flags) => {
       try {
         return src ? new RegExp(src, flags) : null;
       } catch {
@@ -1490,9 +1637,9 @@
     const label = (e) => (e.value || e.textContent || "").trim();
     const clickables = qa(c.clickables);
     const open = c.openLabel.toLowerCase();
-    const nextRe = rx2(c.nextText, "i");
-    const alertRe = rx2(c.alertText, "i");
-    const botRe = rx2(c.botCheckText, "i");
+    const nextRe = rx3(c.nextText, "i");
+    const alertRe = rx3(c.alertText, "i");
+    const botRe = rx3(c.botCheckText, "i");
     const labelled = (want) => {
       const w = want.trim().toLowerCase();
       if (!w) return null;
@@ -1544,14 +1691,14 @@
         return null;
       }
     };
-    const input = pick(document, c.emailInput);
-    if (!input) return false;
+    const input2 = pick(document, c.emailInput);
+    if (!input2) return false;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    input.focus();
-    setter?.call(input, email);
-    for (const type of ["input", "keyup", "change"]) input.dispatchEvent(new Event(type, { bubbles: true }));
-    input.blur();
-    const form = input.closest("form");
+    input2.focus();
+    setter?.call(input2, email);
+    for (const type of ["input", "keyup", "change"]) input2.dispatchEvent(new Event(type, { bubbles: true }));
+    input2.blur();
+    const form = input2.closest("form");
     let re = null;
     try {
       re = new RegExp(c.submitText, "i");
@@ -1845,23 +1992,23 @@
   }
   async function waitFor(tabId, cfg, ok, keep, waitMs2 = cfg.waitMs) {
     const hold = botHold(waitMs2, Date.now(), BOT_HOLD_MS);
-    let last = null;
+    let last2 = null;
     while (Date.now() < hold.deadline) {
       await sleep4(cfg.pollMs);
       try {
         const s = await read(tabId, cfg.page);
         if (!s) continue;
-        last = s;
-        if (ok(s)) return { hit: s, last };
+        last2 = s;
+        if (ok(s)) return { hit: s, last: last2 };
         if (hold.seen(!!s.botCheck, Date.now())) await bringToFront(tabId).catch(() => {
         });
       } catch {
       }
     }
-    if (last?.botCheck) keep.add(tabId);
-    return { hit: null, last };
+    if (last2?.botCheck) keep.add(tabId);
+    return { hit: null, last: last2 };
   }
-  var timedOut = (last, otherwise) => last?.botCheck ? "bot-check" : otherwise;
+  var timedOut = (last2, otherwise) => last2?.botCheck ? "bot-check" : otherwise;
   function hostOf(url) {
     try {
       return url ? new URL(url).hostname.toLowerCase() : "";
@@ -1908,7 +2055,7 @@
     let camera = null;
     const counts = { images: 0, named: 0, mismatched: 0 };
     const keepTabs = /* @__PURE__ */ new Set();
-    let step2 = "info";
+    let step3 = "info";
     const card = (s) => readCard(s, cfg.pats);
     try {
       const res = await doFetch(`${base}/api/extension/egift?orderId=${orderId}`, { headers, cache: "no-store" });
@@ -1916,32 +2063,32 @@
       const info = parseEgiftInfo(await res.json().catch(() => null));
       if (!info) return egiftReport(0, 0, "no-link");
       if (!isAllowedEgiftLink(info.link)) return egiftReport(0, 0, "link-rejected");
-      step2 = "tab";
+      step3 = "tab";
       const tab = await chrome.tabs.create({ url: info.link, active: false });
       tabId = tab.id;
       if (tabId == null) return egiftReport(0, 0, "error-tab");
-      step2 = "page";
+      step3 = "page";
       const first = await waitFor(tabId, cfg, (s) => s.hasEmail || s.hasOpen || s.alert || !!card(s), keepTabs);
       if (!first.hit) return egiftReport(0, 0, timedOut(first.last, "page-timeout"));
       if (first.hit.hasEmail && !first.hit.hasOpen && !card(first.hit)) {
-        step2 = "email";
+        step3 = "email";
         await chrome.scripting.executeScript({ target: { tabId }, func: enterEmail, args: [info.email, cfg.submit] });
         await sleep4(cfg.stepDelayMs);
       }
-      step2 = "page";
-      const list = await waitFor(tabId, cfg, (s) => s.hasOpen || s.alert || !!card(s), keepTabs);
-      if (!list.hit) return egiftReport(0, 0, timedOut(list.last, list.last?.hasEmail ? "email-no-response" : "page-timeout"));
-      if (list.hit.alert && !list.hit.hasOpen && !card(list.hit)) return egiftReport(0, 0, "email-rejected");
-      const titles = list.hit.titles ?? [];
+      step3 = "page";
+      const list2 = await waitFor(tabId, cfg, (s) => s.hasOpen || s.alert || !!card(s), keepTabs);
+      if (!list2.hit) return egiftReport(0, 0, timedOut(list2.last, list2.last?.hasEmail ? "email-no-response" : "page-timeout"));
+      if (list2.hit.alert && !list2.hit.hasOpen && !card(list2.hit)) return egiftReport(0, 0, "email-rejected");
+      const titles = list2.hit.titles ?? [];
       let cardTab = tabId;
-      if (!card(list.hit)) {
-        step2 = "open";
+      if (!card(list2.hit)) {
+        step3 = "open";
         tabs2 = watchNewTabs(tabId);
         for (const attempt of ["new-tab", "kept-in-tab"]) {
           await sleep4(cfg.stepDelayMs);
           if (attempt === "kept-in-tab") await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: keepInTab });
           if (!await clickPage(tabId, clickOpen, cfg.page)) return egiftReport(0, 0, "no-open-button");
-          step2 = "card-tab";
+          step3 = "card-tab";
           const deadline = Date.now() + cfg.newTabWaitMs;
           while (Date.now() < deadline) {
             await sleep4(cfg.pollMs);
@@ -1961,7 +2108,7 @@
             }
           }
           if (opened) break;
-          step2 = "open";
+          step3 = "open";
         }
         if (!opened) {
           const late = (await tabs2.portal())[0];
@@ -1977,7 +2124,7 @@
       let total = 0;
       let lastCode = "";
       while (cards < MAX_CARDS) {
-        step2 = "page";
+        step3 = "page";
         const got = await waitFor(cardTab, cfg, (st) => {
           const c2 = card(st);
           return !!c2 && c2.code !== lastCode;
@@ -2024,7 +2171,7 @@
           if (c.index !== total) failure = "ended-early";
           break;
         }
-        step2 = "next";
+        step3 = "next";
         await sleep4(cfg.stepDelayMs);
         if (!await clickPage(cardTab, clickNext, cfg.page)) {
           failure = "ended-early";
@@ -2035,9 +2182,10 @@
       if (!failure && cards >= MAX_CARDS && saved < total) failure = "ended-early";
       return egiftReport(cards, saved, failure, opened, counts);
     } catch (e) {
-      return egiftReport(cards, saved, egiftErrorCode(step2, e), opened, counts);
+      return egiftReport(cards, saved, egiftErrorCode(step3, e), opened, counts);
     } finally {
       clearInterval(keep);
+      if (failure || !saved) await captureDiag(tabId);
       if (camera) await camera.close().catch(() => {
       });
       if (tabs2) {
@@ -2053,7 +2201,7 @@
 
   // src/lib/plans.default.json
   var plans_default_default = {
-    version: 1,
+    version: 2,
     plans: {
       costcoEgift: {
         hosts: [
@@ -2255,9 +2403,875 @@
             ]
           }
         ]
+      },
+      amazonReturnLabel: {
+        format: 2,
+        minInterpreter: 2,
+        hosts: [
+          "www.amazon.com",
+          "trans-rmabarcode-images-na.s3.amazonaws.com",
+          "transportation-hazmat-images.s3.amazonaws.com",
+          "trans-qrcode-images-na.s3.amazonaws.com"
+        ],
+        inputs: {
+          orderId: {
+            type: "number",
+            min: 1,
+            max: 2147483647
+          },
+          rmaId: {
+            type: "id",
+            pattern: "^[A-Za-z0-9]{6,40}$"
+          },
+          labelUrl: {
+            type: "url",
+            path: "^/spr/returns/label/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+          }
+        },
+        steps: [
+          {
+            id: "open",
+            do: "open",
+            url: "{labelUrl}"
+          },
+          {
+            id: "ready",
+            do: "wait",
+            until: {
+              any: [
+                {
+                  exists: 'img[alt="Return Mailing Label" i]'
+                },
+                {
+                  exists: 'img[alt="QR Code Label" i]'
+                },
+                {
+                  url: "/ap/signin|/ax/claim"
+                }
+              ]
+            },
+            timeoutMs: 3e4,
+            else: "label-image-not-found"
+          },
+          {
+            id: "signedOut",
+            do: "if",
+            when: {
+              url: "/ap/signin|/ax/claim"
+            },
+            then: [
+              {
+                id: "signedOutFail",
+                do: "fail",
+                code: "signed-out"
+              }
+            ]
+          },
+          {
+            id: "label",
+            do: "image",
+            altRx: "^\\s*return\\s+mailing\\s+label\\s*$",
+            srcRx: "^https://www\\.amazon\\.com/documents/download/[A-Za-z0-9._-]+/ShipperLabel(?:\\?.*)?$",
+            hosts: [
+              "www.amazon.com"
+            ],
+            formats: [
+              "png",
+              "jpg",
+              "gif"
+            ],
+            maxBytes: 5242880,
+            optional: true,
+            into: "labelImg"
+          },
+          {
+            id: "format",
+            do: "if",
+            when: {
+              var: "labelImg"
+            },
+            then: [
+              {
+                id: "slip",
+                do: "image",
+                altRx: "^\\s*return\\s+authorization\\s+slip\\s*$",
+                hosts: [
+                  "trans-rmabarcode-images-na.s3.amazonaws.com"
+                ],
+                formats: [
+                  "png",
+                  "jpg",
+                  "gif"
+                ],
+                maxBytes: 5242880,
+                optional: true,
+                into: "slipImg"
+              },
+              {
+                id: "hazmat",
+                do: "image",
+                altRx: "^\\s*hazmat\\s+label\\s*$",
+                hosts: [
+                  "transportation-hazmat-images.s3.amazonaws.com"
+                ],
+                formats: [
+                  "png",
+                  "jpg",
+                  "gif"
+                ],
+                maxBytes: 5242880,
+                optional: true,
+                into: "hazmatImg"
+              },
+              {
+                id: "readTrackingLabel",
+                do: "read",
+                fields: {
+                  tracking: {
+                    regex: "\\b(1Z[0-9A-Z]{16})\\b",
+                    group: 1
+                  }
+                },
+                into: "found"
+              },
+              {
+                id: "postLabel",
+                do: "post",
+                to: "result",
+                data: {
+                  orderId: "{orderId}",
+                  rmaId: "{rmaId}",
+                  returnTracking: "{found.tracking}"
+                },
+                files: [
+                  {
+                    role: "label",
+                    from: "labelImg"
+                  },
+                  {
+                    role: "slip",
+                    from: "slipImg"
+                  },
+                  {
+                    role: "hazmat",
+                    from: "hazmatImg"
+                  }
+                ]
+              }
+            ],
+            else: [
+              {
+                id: "qr",
+                do: "image",
+                altRx: "^\\s*qr\\s+code\\s+label\\s*$",
+                hosts: [
+                  "trans-qrcode-images-na.s3.amazonaws.com"
+                ],
+                formats: [
+                  "png",
+                  "jpg",
+                  "gif"
+                ],
+                maxBytes: 5242880,
+                into: "qrImg",
+                else: "label-image-not-found"
+              },
+              {
+                id: "page",
+                do: "pdf",
+                optional: true,
+                into: "pagePdf"
+              },
+              {
+                id: "readTrackingQr",
+                do: "read",
+                fields: {
+                  tracking: {
+                    regex: "\\b(1Z[0-9A-Z]{16})\\b",
+                    group: 1
+                  }
+                },
+                into: "foundQr"
+              },
+              {
+                id: "postQr",
+                do: "post",
+                to: "result",
+                data: {
+                  orderId: "{orderId}",
+                  rmaId: "{rmaId}",
+                  returnTracking: "{foundQr.tracking}"
+                },
+                files: [
+                  {
+                    role: "qr",
+                    from: "qrImg"
+                  },
+                  {
+                    role: "page",
+                    from: "pagePdf"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
+    },
+    commands: {
+      FETCH_RETURN_LABEL: "amazonReturnLabel"
     }
   };
+
+  // src/lib/plan2.ts
+  var INTERPRETER_VERSION = 2;
+  var STEP_NAMES = [
+    "open",
+    "navigate",
+    "wait",
+    "click",
+    "fill",
+    "select",
+    "key",
+    "scroll",
+    "read",
+    "image",
+    "pdf",
+    "fetch",
+    "download",
+    "set",
+    "if",
+    "each",
+    "break",
+    "stop",
+    "post",
+    "fail"
+  ];
+  var CAPABILITIES = ["debugger", "downloads", "allFrames"];
+  var PLAN2_CAPS = {
+    steps: 800,
+    each: 200,
+    runMs: 12e5,
+    tabs: 4,
+    files: 8,
+    /** One image or download. */
+    fileBytes: 15 * 1024 * 1024,
+    /** A fetch step's response text. */
+    fetchBytes: 4 * 1024 * 1024,
+    /** All files in one result post. */
+    postBytes: 24 * 1024 * 1024,
+    /** The text of a post step's data (files are counted apart). */
+    postData: 256 * 1024,
+    /** The JSON body of a fetch step. */
+    fetchBody: 64 * 1024
+  };
+  var DEFAULT_IMAGE_BYTES = 5 * 1024 * 1024;
+  var PLAN2_ENDPOINTS = { result: "/api/extension/plan-result", egift: "/api/extension/egift" };
+  var BASE_DENY_WORDS = [
+    "place order",
+    "place your order",
+    "buy now",
+    "buy",
+    "pay",
+    "pay now",
+    "checkout",
+    "check out",
+    "transfer",
+    "withdraw",
+    "send money",
+    "delete",
+    "cancel order",
+    "sign out",
+    "sign off",
+    "log out",
+    "logout",
+    "log off",
+    "logoff",
+    "signout",
+    "sign-out"
+  ];
+  var escapeWord = (w) => w.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  function denySource(extra = []) {
+    return `\\b(?:${[...BASE_DENY_WORDS, ...extra].map(escapeWord).join("|")})\\b`;
+  }
+  function urlDenied(url, extra = []) {
+    let u;
+    try {
+      u = new URL(url);
+    } catch {
+      return true;
+    }
+    return textDenied(`${u.pathname} ${u.search}`, extra);
+  }
+  function textDenied(text, extra = []) {
+    let t = text;
+    try {
+      t = decodeURIComponent(text.replace(/\+/g, " "));
+    } catch {
+    }
+    t = t.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_/.=&?:;,{}[\]"'%]+/g, " ");
+    return new RegExp(denySource(extra), "i").test(t);
+  }
+  var HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+  var LOCAL_SUFFIX = /\.(local|localhost|internal|lan|home|home\.arpa|corp|intranet)$/;
+  function publicHost(h) {
+    return HOST_RE.test(h) && !/^\d+$/.test(h.split(".").pop() ?? "") && !LOCAL_SUFFIX.test(h) && h !== "localhost";
+  }
+  function urlOnHosts(url, hosts, trackerHost) {
+    if (typeof url !== "string" || url.length > 4e3) return false;
+    try {
+      const u = new URL(url);
+      const h = u.hostname.toLowerCase();
+      return u.protocol === "https:" && !u.username && !u.password && !u.port && hosts.includes(h) && h !== trackerHost;
+    } catch {
+      return false;
+    }
+  }
+  function sameSite(a, b) {
+    const site = (h) => {
+      const p = h.toLowerCase().split(".");
+      const n = p.length >= 3 && p[p.length - 1].length === 2 && p[p.length - 2].length <= 3 ? 3 : 2;
+      return p.slice(-n).join(".");
+    };
+    return site(a) === site(b);
+  }
+  var REF_RE = /\{([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\}/g;
+  function refsOf(s) {
+    return [...s.matchAll(REF_RE)].map((m) => m[1]);
+  }
+  function wholeRef(s) {
+    const m = /^\{([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\}$/.exec(s);
+    return m ? m[1] : null;
+  }
+  function lookupPath(vars, path) {
+    let cur = vars;
+    for (const seg of path.split(".")) {
+      if (cur == null || typeof cur !== "object") return void 0;
+      if (!Object.prototype.hasOwnProperty.call(cur, seg)) return void 0;
+      cur = cur[seg];
+    }
+    return cur;
+  }
+  function checkInputs(plan, raw, trackerHost) {
+    const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const values = {};
+    for (const [name2, spec] of Object.entries(plan.inputs)) {
+      const v = src[name2];
+      if (v == null || v === "") {
+        if (spec.optional) continue;
+        return { ok: false, detail: `input ${name2} is missing` };
+      }
+      if (spec.type === "url") {
+        if (!urlOnHosts(v, plan.hosts, trackerHost)) return { ok: false, detail: `input ${name2} is not an https url on a plan host` };
+        if (spec.path) {
+          let ok = false;
+          try {
+            ok = new RegExp(spec.path).test(new URL(v).pathname);
+          } catch {
+            ok = false;
+          }
+          if (!ok) return { ok: false, detail: `input ${name2} path is not allowed` };
+        }
+      } else if (spec.type === "id") {
+        let ok = false;
+        try {
+          ok = typeof v === "string" && v.length <= 200 && new RegExp(spec.pattern).test(v);
+        } catch {
+          ok = false;
+        }
+        if (!ok) return { ok: false, detail: `input ${name2} does not match` };
+      } else if (spec.type === "text") {
+        if (typeof v !== "string" || v.length > spec.max) return { ok: false, detail: `input ${name2} is not text up to ${spec.max}` };
+      } else {
+        if (typeof v !== "number" || !Number.isFinite(v) || spec.min != null && v < spec.min || spec.max != null && v > spec.max) return { ok: false, detail: `input ${name2} is not an allowed number` };
+      }
+      values[name2] = v;
+    }
+    return { ok: true, values };
+  }
+  function mergeReads(spec, results) {
+    const rs = results.filter((r) => r != null);
+    if (spec.url) return rs[0] ?? null;
+    if (spec.list) return rs.flatMap((r) => Array.isArray(r) ? r : []).slice(0, spec.list.max);
+    const out = {};
+    for (const name2 of Object.keys(spec.fields ?? {})) {
+      out[name2] = null;
+      for (const r of rs) {
+        const v = r?.[name2];
+        if (v != null) {
+          out[name2] = v;
+          break;
+        }
+      }
+    }
+    return out;
+  }
+  var Bad = class extends Error {
+  };
+  var bad = (m) => {
+    throw new Bad(m);
+  };
+  function isObj(v) {
+    if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+    const p = Object.getPrototypeOf(v);
+    return p === Object.prototype || p === null;
+  }
+  var MAX_STR = 2e3;
+  var MAX_RX = 500;
+  var ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
+  var NAME_RE2 = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
+  var CODE_RE = /^[a-z][a-z0-9-]{1,40}$/;
+  var ATTRS = ["text", "href", "src", "value", "alt", "title", "aria-label"];
+  var KEYS = ["Enter", "Tab", "Escape", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "PageDown", "PageUp", "Home", "End", "Space"];
+  var FORMATS = ["png", "jpg", "gif", "webp", "pdf"];
+  function onlyKeys(o, allowed, where) {
+    for (const k of Object.keys(o)) if (!allowed.includes(k)) bad(`${where}: unknown key "${k}"`);
+  }
+  function str(v, where, max = MAX_STR) {
+    if (typeof v !== "string" || !v || v.length > max) return bad(`${where} must be a non-empty string up to ${max} characters`);
+    return v;
+  }
+  function rx(v, where) {
+    const s = str(v, where, MAX_RX);
+    try {
+      new RegExp(s, "i");
+    } catch {
+      bad(`${where} is not a valid regex`);
+    }
+    return s;
+  }
+  function int(v, where, min, max) {
+    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) return bad(`${where} must be an integer ${min}..${max}`);
+    return v;
+  }
+  function bool(v, where) {
+    if (typeof v !== "boolean") return bad(`${where} must be true or false`);
+    return v;
+  }
+  function code(v, where) {
+    if (typeof v !== "string" || !CODE_RE.test(v)) bad(`${where} must be a failure code like image-not-found`);
+  }
+  function name(v, where) {
+    const s = str(v, where, 48);
+    if (!NAME_RE2.test(s)) bad(`${where} is not a valid name`);
+    return s;
+  }
+  function tpl(v, where, ctx, onlyInputs = false, max = MAX_STR) {
+    const s = str(v, where, max);
+    for (const ref of refsOf(s)) {
+      const root = ref.split(".")[0];
+      if (onlyInputs ? !ctx.inputs.has(root) : !(ctx.inputs.has(root) || ctx.vars.has(root))) bad(`${where} uses {${root}}, which is ${onlyInputs ? "not a declared input" : "not set before this step"}`);
+    }
+    return s;
+  }
+  function cond(v, where, ctx, depth = 0) {
+    if (!isObj(v)) return bad(`${where} must be an object`);
+    if (depth > 4) bad(`${where} is nested too deep`);
+    onlyKeys(v, ["exists", "count", "text", "url", "clickable", "var", "any", "all", "not"], where);
+    if (Object.keys(v).length !== 1) bad(`${where} needs exactly one condition`);
+    if ("exists" in v) str(v.exists, `${where}.exists`);
+    if ("clickable" in v) str(v.clickable, `${where}.clickable`);
+    if ("text" in v) rx(v.text, `${where}.text`);
+    if ("url" in v) rx(v.url, `${where}.url`);
+    if ("count" in v) {
+      const c = v.count;
+      if (!isObj(c)) return bad(`${where}.count must be an object`);
+      onlyKeys(c, ["selector", "min", "max"], `${where}.count`);
+      str(c.selector, `${where}.count.selector`);
+      if (!("min" in c) && !("max" in c)) bad(`${where}.count needs min or max`);
+      if ("min" in c) int(c.min, `${where}.count.min`, 0, 1e5);
+      if ("max" in c) int(c.max, `${where}.count.max`, 0, 1e5);
+    }
+    if ("var" in v) {
+      const root = str(v.var, `${where}.var`, 100).split(".")[0];
+      if (!ctx.inputs.has(root) && !ctx.vars.has(root)) bad(`${where}.var names "${root}", which is not set before this step`);
+    }
+    for (const k of ["any", "all"]) {
+      if (k in v) {
+        const list2 = v[k];
+        if (!Array.isArray(list2) || !list2.length || list2.length > 8) return bad(`${where}.${k} must be 1..8 conditions`);
+        for (const [i, c] of list2.entries()) cond(c, `${where}.${k}[${i}]`, ctx, depth + 1);
+      }
+    }
+    if ("not" in v) cond(v.not, `${where}.not`, ctx, depth + 1);
+  }
+  function field(f, where, relative) {
+    if (!isObj(f)) return bad(`${where} must be an object`);
+    onlyKeys(f, ["selector", "attr", "regex", "group"], where);
+    if (!("selector" in f) && !("regex" in f) && !relative) bad(`${where} needs a selector or a regex`);
+    if ("selector" in f) str(f.selector, `${where}.selector`);
+    if ("attr" in f) {
+      const a = str(f.attr, `${where}.attr`, 40);
+      if (!ATTRS.includes(a) && !/^data-[a-z0-9-]{1,30}$/.test(a)) bad(`${where}.attr must be one of ${ATTRS.join(", ")} or data-*`);
+    }
+    if ("regex" in f) rx(f.regex, `${where}.regex`);
+    if ("group" in f) int(f.group, `${where}.group`, 0, 9);
+  }
+  function fieldMap(v, where, relative) {
+    if (!isObj(v) || !Object.keys(v).length || Object.keys(v).length > 16) return bad(`${where} must hold 1..16 fields`);
+    for (const [k, f] of Object.entries(v)) {
+      name(k, `${where} field name`);
+      field(f, `${where}.${k}`, relative);
+    }
+  }
+  function step(raw, ctx, depth) {
+    if (!isObj(raw)) return bad("a step must be an object");
+    if (++ctx.count > PLAN2_CAPS.steps) bad(`more than ${PLAN2_CAPS.steps} steps`);
+    const id = str(raw.id, "step id", 48);
+    if (!ID_RE.test(id)) bad(`bad step id "${id}"`);
+    if (ctx.ids.has(id)) bad(`duplicate step id "${id}"`);
+    ctx.ids.add(id);
+    const w = `step "${id}"`;
+    const d = raw.do;
+    if (typeof d !== "string" || !STEP_NAMES.includes(d)) return bad(`${w}: unknown step "${String(d).slice(0, 40)}"`);
+    ctx.used.add(d);
+    const into = (k = "into") => {
+      const n = name(raw[k], `${w}.${k}`);
+      if (ctx.inputs.has(n)) bad(`${w}.${k} "${n}" is also an input name`);
+      ctx.vars.add(n);
+    };
+    const elseCode = () => {
+      if ("else" in raw) code(raw.else, `${w}.else`);
+    };
+    const optional = () => {
+      if ("optional" in raw) bool(raw.optional, `${w}.optional`);
+    };
+    switch (d) {
+      case "open":
+        onlyKeys(raw, ["id", "do", "url"], w);
+        urlTpl(raw.url, `${w}.url`, ctx);
+        return;
+      case "navigate":
+        onlyKeys(raw, ["id", "do", "url"], w);
+        urlTpl(raw.url, `${w}.url`, ctx);
+        return;
+      case "wait":
+        onlyKeys(raw, ["id", "do", "until", "timeoutMs", "pollMs", "else"], w);
+        cond(raw.until, `${w}.until`, ctx);
+        if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 100, 3e5);
+        if ("pollMs" in raw) int(raw.pollMs, `${w}.pollMs`, 100, 3e4);
+        elseCode();
+        return;
+      case "click":
+        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "allFrames", "delayMs", "optional", "else"], w);
+        if (!("selector" in raw || "clickable" in raw || "orText" in raw)) bad(`${w} needs selector, clickable or orText`);
+        if ("selector" in raw) str(raw.selector, `${w}.selector`);
+        if ("clickable" in raw) str(raw.clickable, `${w}.clickable`);
+        if ("orText" in raw) rx(raw.orText, `${w}.orText`);
+        if ("allFrames" in raw) bool(raw.allFrames, `${w}.allFrames`);
+        if ("delayMs" in raw) int(raw.delayMs, `${w}.delayMs`, 0, 6e4);
+        optional();
+        elseCode();
+        return;
+      case "fill":
+        onlyKeys(raw, ["id", "do", "selector", "value", "submit", "delayMs", "else"], w);
+        str(raw.selector, `${w}.selector`);
+        tpl(raw.value, `${w}.value`, ctx, true);
+        if ("submit" in raw) bool(raw.submit, `${w}.submit`);
+        if ("delayMs" in raw) int(raw.delayMs, `${w}.delayMs`, 0, 6e4);
+        elseCode();
+        return;
+      case "select":
+        onlyKeys(raw, ["id", "do", "selector", "value", "else"], w);
+        str(raw.selector, `${w}.selector`);
+        tpl(raw.value, `${w}.value`, ctx, true);
+        elseCode();
+        return;
+      case "key":
+        onlyKeys(raw, ["id", "do", "key", "selector", "else"], w);
+        if (!KEYS.includes(raw.key)) bad(`${w}.key must be one of ${KEYS.join(", ")}`);
+        if ("selector" in raw) str(raw.selector, `${w}.selector`);
+        elseCode();
+        return;
+      case "scroll":
+        onlyKeys(raw, ["id", "do", "to"], w);
+        if (raw.to !== "top" && raw.to !== "bottom") str(raw.to, `${w}.to`);
+        return;
+      case "read": {
+        onlyKeys(raw, ["id", "do", "into", "fields", "list", "url", "allFrames", "required", "else"], w);
+        const kinds = ["fields", "list", "url"].filter((k) => k in raw);
+        if (kinds.length !== 1) bad(`${w} needs exactly one of fields, list, url`);
+        if ("fields" in raw) fieldMap(raw.fields, `${w}.fields`, false);
+        if ("list" in raw) {
+          const l = raw.list;
+          if (!isObj(l)) return bad(`${w}.list must be an object`);
+          onlyKeys(l, ["selector", "max", "fields"], `${w}.list`);
+          str(l.selector, `${w}.list.selector`);
+          int(l.max, `${w}.list.max`, 1, PLAN2_CAPS.each);
+          fieldMap(l.fields, `${w}.list.fields`, true);
+        }
+        if ("url" in raw && raw.url !== true) bad(`${w}.url must be true`);
+        if ("allFrames" in raw) bool(raw.allFrames, `${w}.allFrames`);
+        if ("required" in raw) bool(raw.required, `${w}.required`);
+        elseCode();
+        into();
+        return;
+      }
+      case "image": {
+        onlyKeys(raw, ["id", "do", "selector", "alt", "altRx", "srcRx", "hosts", "formats", "maxBytes", "optional", "into", "else"], w);
+        if (!("selector" in raw || "alt" in raw || "altRx" in raw)) bad(`${w} needs selector, alt or altRx`);
+        if ("selector" in raw) str(raw.selector, `${w}.selector`);
+        if ("alt" in raw) str(raw.alt, `${w}.alt`, 200);
+        if ("altRx" in raw) rx(raw.altRx, `${w}.altRx`);
+        if ("srcRx" in raw) rx(raw.srcRx, `${w}.srcRx`);
+        if ("hosts" in raw) hostSubset(raw.hosts, `${w}.hosts`, ctx);
+        formats(raw, w);
+        if ("maxBytes" in raw) int(raw.maxBytes, `${w}.maxBytes`, 1, PLAN2_CAPS.fileBytes);
+        optional();
+        elseCode();
+        into();
+        return;
+      }
+      case "pdf":
+        onlyKeys(raw, ["id", "do", "into", "optional", "maxBytes"], w);
+        if ("maxBytes" in raw) int(raw.maxBytes, `${w}.maxBytes`, 1, PLAN2_CAPS.fileBytes);
+        optional();
+        into();
+        return;
+      case "fetch": {
+        onlyKeys(raw, ["id", "do", "url", "method", "body", "headers", "as", "pick", "into", "else"], w);
+        urlTpl(raw.url, `${w}.url`, ctx);
+        if ("method" in raw && raw.method !== "GET" && raw.method !== "POST") bad(`${w}.method must be GET or POST`);
+        if ("body" in raw) {
+          if (raw.method !== "POST") bad(`${w}.body needs method POST`);
+          jsonTpl(raw.body, `${w}.body`, ctx, 0);
+        }
+        if ("headers" in raw) {
+          if (!isObj(raw.headers) || Object.keys(raw.headers).length > 4) bad(`${w}.headers must be an object of up to 4`);
+          for (const [k, v] of Object.entries(raw.headers)) {
+            if (!["accept", "content-type", "x-requested-with"].includes(k.toLowerCase())) bad(`${w}.headers: "${k}" is not allowed (cookies and auth come from the session)`);
+            str(v, `${w}.headers.${k}`, 200);
+          }
+        }
+        if ("as" in raw && raw.as !== "json" && raw.as !== "text") bad(`${w}.as must be json or text`);
+        if ("pick" in raw) {
+          if (!isObj(raw.pick) || !Object.keys(raw.pick).length || Object.keys(raw.pick).length > 16) bad(`${w}.pick must hold 1..16 paths`);
+          if (raw.as === "text") bad(`${w}.pick needs as json`);
+          for (const [k, p] of Object.entries(raw.pick)) {
+            name(k, `${w}.pick name`);
+            str(p, `${w}.pick.${k}`, 200);
+          }
+        }
+        elseCode();
+        into();
+        return;
+      }
+      case "download":
+        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "hosts", "formats", "maxBytes", "timeoutMs", "optional", "into", "else"], w);
+        if (!("selector" in raw || "clickable" in raw || "orText" in raw)) bad(`${w} needs selector, clickable or orText`);
+        if ("selector" in raw) str(raw.selector, `${w}.selector`);
+        if ("clickable" in raw) str(raw.clickable, `${w}.clickable`);
+        if ("orText" in raw) rx(raw.orText, `${w}.orText`);
+        if ("hosts" in raw) hostSubset(raw.hosts, `${w}.hosts`, ctx);
+        formats(raw, w);
+        if ("maxBytes" in raw) int(raw.maxBytes, `${w}.maxBytes`, 1, PLAN2_CAPS.fileBytes);
+        if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 1e3, 12e4);
+        optional();
+        elseCode();
+        into();
+        return;
+      case "set": {
+        onlyKeys(raw, ["id", "do", "into", "value"], w);
+        const v = raw.value;
+        if (typeof v === "string") tpl(v, `${w}.value`, ctx);
+        else if (typeof v !== "number" && typeof v !== "boolean") bad(`${w}.value must be text, a number or true/false`);
+        into();
+        return;
+      }
+      case "if": {
+        onlyKeys(raw, ["id", "do", "when", "then", "else"], w);
+        if (depth.loop >= 4) bad(`${w}: if is nested too deep`);
+        cond(raw.when, `${w}.when`, ctx);
+        block(raw.then, `${w}.then`, ctx, { each: depth.each, loop: depth.loop + 1 });
+        if ("else" in raw) block(raw.else, `${w}.else`, ctx, { each: depth.each, loop: depth.loop + 1 });
+        return;
+      }
+      case "each": {
+        onlyKeys(raw, ["id", "do", "in", "as", "max", "steps"], w);
+        if (depth.each >= 2) bad(`${w}: each nests at most twice`);
+        const src = str(raw.in, `${w}.in`, 100);
+        if (!ctx.vars.has(src.split(".")[0]) && !ctx.inputs.has(src.split(".")[0])) bad(`${w}.in names "${src}", which is not set before this step`);
+        int(raw.max, `${w}.max`, 1, PLAN2_CAPS.each);
+        const as = name(raw.as, `${w}.as`);
+        if (ctx.inputs.has(as)) bad(`${w}.as "${as}" is also an input name`);
+        ctx.vars.add(as);
+        block(raw.steps, `${w}.steps`, ctx, { each: depth.each + 1, loop: depth.loop + 1 });
+        return;
+      }
+      case "break":
+        onlyKeys(raw, ["id", "do"], w);
+        if (depth.each < 1) bad(`${w}: break only inside each`);
+        return;
+      case "stop":
+        onlyKeys(raw, ["id", "do"], w);
+        return;
+      case "post": {
+        onlyKeys(raw, ["id", "do", "to", "data", "files", "else"], w);
+        const to = str(raw.to, `${w}.to`, 48);
+        if (!Object.prototype.hasOwnProperty.call(PLAN2_ENDPOINTS, to)) bad(`${w}.to "${to}" is not a known endpoint`);
+        if ("data" in raw) jsonTpl(raw.data, `${w}.data`, ctx, 0);
+        if ("files" in raw) {
+          if (to !== "result") bad(`${w}.files only go to result`);
+          if (!Array.isArray(raw.files) || !raw.files.length || raw.files.length > PLAN2_CAPS.files) bad(`${w}.files must be 1..${PLAN2_CAPS.files}`);
+          const roles = /* @__PURE__ */ new Set();
+          for (const [i, f] of raw.files.entries()) {
+            if (!isObj(f)) return bad(`${w}.files[${i}] must be an object`);
+            onlyKeys(f, ["role", "from"], `${w}.files[${i}]`);
+            const role = name(f.role, `${w}.files[${i}].role`);
+            if (roles.has(role)) bad(`${w}.files: duplicate role "${role}"`);
+            roles.add(role);
+            const from = str(f.from, `${w}.files[${i}].from`, 48);
+            if (!ctx.vars.has(from)) bad(`${w}.files[${i}].from names "${from}", which is not set before this step`);
+          }
+        }
+        elseCode();
+        return;
+      }
+      case "fail":
+        onlyKeys(raw, ["id", "do", "code"], w);
+        code(raw.code, `${w}.code`);
+        return;
+    }
+  }
+  function formats(raw, w) {
+    if (!("formats" in raw)) return;
+    if (!Array.isArray(raw.formats) || !raw.formats.length || raw.formats.some((f) => !FORMATS.includes(f))) bad(`${w}.formats must list ${FORMATS.join(", ")}`);
+  }
+  function hostSubset(v, where, ctx) {
+    if (!Array.isArray(v) || !v.length || v.some((h) => typeof h !== "string" || !ctx.hosts.includes(h.toLowerCase()))) bad(`${where} must be hosts the plan lists (a step can only narrow them)`);
+  }
+  function urlTpl(v, where, ctx) {
+    const s = tpl(v, where, ctx, false, 4e3);
+    if (!s.startsWith("https://") && !s.startsWith("{")) bad(`${where} must be https or start with an input`);
+    if (!s.includes("{")) {
+      if (!urlOnHosts(s, ctx.hosts)) bad(`${where} must be an https URL on a plan host`);
+    } else if (s.startsWith("https://")) {
+      let host = "";
+      try {
+        host = new URL(s.replace(REF_RE, "x")).hostname.toLowerCase();
+      } catch {
+        bad(`${where} is not a valid URL`);
+      }
+      if (!ctx.hosts.includes(host)) bad(`${where} must be on a plan host, and the host cannot come from a variable`);
+    }
+  }
+  function jsonTpl(v, where, ctx, depth) {
+    if (depth > 3) bad(`${where} is nested too deep`);
+    if (typeof v === "string") {
+      tpl(v, where, ctx, false, 4e3);
+      return;
+    }
+    if (typeof v === "number" || typeof v === "boolean" || v === null) return;
+    if (Array.isArray(v)) {
+      if (v.length > 50) bad(`${where} has too many entries`);
+      v.forEach((x, i) => jsonTpl(x, `${where}[${i}]`, ctx, depth + 1));
+      return;
+    }
+    if (!isObj(v) || Object.keys(v).length > 40) return bad(`${where} must be a small object`);
+    for (const [k, x] of Object.entries(v)) {
+      if (k.length > 60) bad(`${where}: key too long`);
+      jsonTpl(x, `${where}.${k}`, ctx, depth + 1);
+    }
+  }
+  function block(v, where, ctx, depth) {
+    if (!Array.isArray(v) || !v.length) return bad(`${where} must be a non-empty list of steps`);
+    for (const s of v) step(s, ctx, depth);
+  }
+  function input(v, where) {
+    if (!isObj(v)) return bad(`${where} must be an object`);
+    switch (v.type) {
+      case "url":
+        onlyKeys(v, ["type", "path", "optional"], where);
+        if ("path" in v) rx(v.path, `${where}.path`);
+        break;
+      case "id":
+        onlyKeys(v, ["type", "pattern", "optional"], where);
+        rx(v.pattern, `${where}.pattern`);
+        break;
+      case "text":
+        onlyKeys(v, ["type", "max", "optional"], where);
+        int(v.max, `${where}.max`, 1, 5e3);
+        break;
+      case "number":
+        onlyKeys(v, ["type", "min", "max", "optional"], where);
+        for (const k of ["min", "max"]) if (k in v && (typeof v[k] !== "number" || !Number.isFinite(v[k]))) bad(`${where}.${k} must be a number`);
+        break;
+      default:
+        return bad(`${where}.type must be url, id, text or number`);
+    }
+    if ("optional" in v) bool(v.optional, `${where}.optional`);
+    return v;
+  }
+  function unavailableReason(raw) {
+    if (!isObj(raw)) return null;
+    if (typeof raw.minInterpreter === "number" && raw.minInterpreter > INTERPRETER_VERSION) return `needs interpreter ${raw.minInterpreter}`;
+    if (Array.isArray(raw.needs)) {
+      const known = [...STEP_NAMES, ...CAPABILITIES];
+      const missing = raw.needs.filter((n) => typeof n === "string" && !known.includes(n)).slice(0, 3);
+      if (missing.length) return `needs ${missing.join(", ")}`;
+    }
+    return null;
+  }
+  function checkPlan2(raw) {
+    if (!isObj(raw)) return bad("plan must be an object");
+    onlyKeys(raw, ["format", "hosts", "inputs", "needs", "minInterpreter", "deny", "limits", "steps"], "plan");
+    if (raw.format !== 2) bad("format must be 2");
+    if (!Array.isArray(raw.hosts) || !raw.hosts.length || raw.hosts.length > 8) bad("hosts must be 1..8 hostnames");
+    const hosts = raw.hosts.map((h) => str(h, "host", 253).toLowerCase());
+    for (const h of hosts) if (!publicHost(h)) bad(`host "${h}" is not a public hostname`);
+    if (!isObj(raw.inputs) || Object.keys(raw.inputs).length > 12) bad("inputs must be an object of up to 12");
+    const inputs = /* @__PURE__ */ new Set();
+    for (const [k, spec] of Object.entries(raw.inputs)) {
+      name(k, "input name");
+      input(spec, `inputs.${k}`);
+      inputs.add(k);
+    }
+    if ("minInterpreter" in raw) int(raw.minInterpreter, "minInterpreter", 1, 1e3);
+    if ("needs" in raw) {
+      if (!Array.isArray(raw.needs) || raw.needs.length > 20) bad("needs must be a list of up to 20");
+      for (const n of raw.needs) str(n, "needs entry", 40);
+    }
+    if ("deny" in raw) {
+      if (!Array.isArray(raw.deny) || raw.deny.length > 40) bad("deny must be a list of up to 40 words");
+      for (const x of raw.deny) str(x, "deny word", 40);
+    }
+    if ("limits" in raw) {
+      const l = raw.limits;
+      if (!isObj(l)) return bad("limits must be an object");
+      onlyKeys(l, ["steps", "runMs", "tabs"], "limits");
+      for (const k of ["steps", "runMs", "tabs"]) if (k in l) int(l[k], `limits.${k}`, 1, PLAN2_CAPS[k]);
+    }
+    if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
+    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0 };
+    for (const s of raw.steps) step(s, ctx, { each: 0, loop: 0 });
+  }
+  function validatePlan2(raw) {
+    try {
+      checkPlan2(raw);
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof Bad) return { ok: false, reason: e.message };
+      return { ok: false, reason: "plan could not be checked" };
+    }
+  }
+  function effectiveLimits2(plan) {
+    const l = plan.limits ?? {};
+    return {
+      steps: Math.min(l.steps ?? PLAN2_CAPS.steps, PLAN2_CAPS.steps),
+      runMs: Math.min(l.runMs ?? PLAN2_CAPS.runMs, PLAN2_CAPS.runMs),
+      tabs: Math.min(l.tabs ?? PLAN2_CAPS.tabs, PLAN2_CAPS.tabs)
+    };
+  }
+  function sniffFile(b) {
+    const at = (i) => b[i];
+    const ascii = (from, to) => String.fromCharCode(...b.subarray(from, to));
+    if (b.length >= 8 && at(0) === 137 && ascii(1, 4) === "PNG" && at(4) === 13 && at(5) === 10 && at(6) === 26 && at(7) === 10) return { format: "png", mime: "image/png" };
+    if (b.length >= 3 && at(0) === 255 && at(1) === 216 && at(2) === 255) return { format: "jpg", mime: "image/jpeg" };
+    if (b.length >= 6 && (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a")) return { format: "gif", mime: "image/gif" };
+    if (b.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return { format: "webp", mime: "image/webp" };
+    if (b.length >= 5 && ascii(0, 5) === "%PDF-") return { format: "pdf", mime: "application/pdf" };
+    return null;
+  }
 
   // src/lib/stepPlan.ts
   var PLAN_CAPS = { steps: 600, repeat: 100, runMs: 12e5, tabs: 4 };
@@ -2293,81 +3307,81 @@
   function effectiveTiming(plan) {
     return { ...DEFAULT_TIMING, ...plan.timing ?? {} };
   }
-  var ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
-  var MAX_STR = 2e3;
-  var MAX_RX = 500;
+  var ID_RE2 = /^[A-Za-z][A-Za-z0-9_-]{0,47}$/;
+  var MAX_STR2 = 2e3;
+  var MAX_RX2 = 500;
   var MAX_MS2 = 3e5;
   var OPENED = ["new-tab", "same-tab", "kept-in-tab"];
-  function isObj(v) {
+  function isObj2(v) {
     if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
     const p = Object.getPrototypeOf(v);
     return p === Object.prototype || p === null;
   }
-  var Bad = class extends Error {
+  var Bad2 = class extends Error {
   };
-  var bad = (m) => {
-    throw new Bad(m);
+  var bad2 = (m) => {
+    throw new Bad2(m);
   };
-  function onlyKeys(o, allowed, where) {
-    for (const k of Object.keys(o)) if (!allowed.includes(k)) bad(`${where}: unknown key "${k}"`);
+  function onlyKeys2(o, allowed, where) {
+    for (const k of Object.keys(o)) if (!allowed.includes(k)) bad2(`${where}: unknown key "${k}"`);
   }
-  function str(v, where, max = MAX_STR) {
-    if (typeof v !== "string" || !v || v.length > max) return bad(`${where} must be a non-empty string up to ${max} characters`);
+  function str2(v, where, max = MAX_STR2) {
+    if (typeof v !== "string" || !v || v.length > max) return bad2(`${where} must be a non-empty string up to ${max} characters`);
     return v;
   }
-  function rx(v, where) {
-    const s = str(v, where, MAX_RX);
+  function rx2(v, where) {
+    const s = str2(v, where, MAX_RX2);
     try {
       new RegExp(s, "i");
     } catch {
-      bad(`${where} is not a valid regex`);
+      bad2(`${where} is not a valid regex`);
     }
     return s;
   }
-  function int(v, where, min, max) {
-    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) return bad(`${where} must be an integer ${min}..${max}`);
+  function int2(v, where, min, max) {
+    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) return bad2(`${where} must be an integer ${min}..${max}`);
     return v;
   }
-  function code(v, where) {
-    if (typeof v !== "string" || !PLAN_FAILURE_CODES.includes(v)) bad(`${where} is not a known failure code`);
+  function code2(v, where) {
+    if (typeof v !== "string" || !PLAN_FAILURE_CODES.includes(v)) bad2(`${where} is not a known failure code`);
   }
-  function cond(v, where, opts = {}) {
-    if (!isObj(v)) return bad(`${where} must be an object`);
-    onlyKeys(v, ["exists", "clickable", "label", "text", "alert", "changed", "counterAtEnd"], where);
+  function cond2(v, where, opts = {}) {
+    if (!isObj2(v)) return bad2(`${where} must be an object`);
+    onlyKeys2(v, ["exists", "clickable", "label", "text", "alert", "changed", "counterAtEnd"], where);
     const kinds = ["exists", "clickable", "label", "text", "alert", "counterAtEnd"].filter((k) => k in v);
-    if (kinds.length !== 1) bad(`${where} needs exactly one of exists, clickable, label, text, alert, counterAtEnd`);
-    if ("exists" in v) str(v.exists, `${where}.exists`);
-    if ("clickable" in v) str(v.clickable, `${where}.clickable`);
-    if ("label" in v) str(v.label, `${where}.label`);
-    if ("text" in v) rx(v.text, `${where}.text`);
-    if ("alert" in v && v.alert !== true) bad(`${where}.alert must be true`);
+    if (kinds.length !== 1) bad2(`${where} needs exactly one of exists, clickable, label, text, alert, counterAtEnd`);
+    if ("exists" in v) str2(v.exists, `${where}.exists`);
+    if ("clickable" in v) str2(v.clickable, `${where}.clickable`);
+    if ("label" in v) str2(v.label, `${where}.label`);
+    if ("text" in v) rx2(v.text, `${where}.text`);
+    if ("alert" in v && v.alert !== true) bad2(`${where}.alert must be true`);
     if ("counterAtEnd" in v) {
-      if (v.counterAtEnd !== true) bad(`${where}.counterAtEnd must be true`);
-      if (!opts.counter) bad(`${where}: counterAtEnd is only for stopIf`);
+      if (v.counterAtEnd !== true) bad2(`${where}.counterAtEnd must be true`);
+      if (!opts.counter) bad2(`${where}: counterAtEnd is only for stopIf`);
     }
-    if ("changed" in v && (v.changed !== true || !("label" in v))) bad(`${where}.changed needs a label condition`);
+    if ("changed" in v && (v.changed !== true || !("label" in v))) bad2(`${where}.changed needs a label condition`);
   }
   function inputValue(v, where, inputs) {
-    const s = str(v, where);
+    const s = str2(v, where);
     if (s.includes("$")) {
-      const name = /^\$([A-Za-z]+)$/.exec(s)?.[1];
-      if (!name || !VALUE_INPUTS.includes(name)) bad(`${where} may only be $link or $email, never a page read`);
-      if (!inputs.includes(name)) bad(`${where} uses input "${name}" the plan does not declare`);
+      const name2 = /^\$([A-Za-z]+)$/.exec(s)?.[1];
+      if (!name2 || !VALUE_INPUTS.includes(name2)) bad2(`${where} may only be $link or $email, never a page read`);
+      if (!inputs.includes(name2)) bad2(`${where} uses input "${name2}" the plan does not declare`);
     }
     return s;
   }
-  function step(raw, ctx, nested, inLoop) {
-    if (!isObj(raw)) return bad("a step must be an object");
-    if (++ctx.count > PLAN_CAPS.steps) bad(`more than ${PLAN_CAPS.steps} steps`);
-    const id = str(raw.id, "step id", 48);
-    if (!ID_RE.test(id)) bad(`bad step id "${id}"`);
-    if (ctx.ids.has(id)) bad(`duplicate step id "${id}"`);
+  function step2(raw, ctx, nested, inLoop) {
+    if (!isObj2(raw)) return bad2("a step must be an object");
+    if (++ctx.count > PLAN_CAPS.steps) bad2(`more than ${PLAN_CAPS.steps} steps`);
+    const id = str2(raw.id, "step id", 48);
+    if (!ID_RE2.test(id)) bad2(`bad step id "${id}"`);
+    if (ctx.ids.has(id)) bad2(`duplicate step id "${id}"`);
     ctx.ids.add(id);
     const w = `step "${id}"`;
     const d = raw.do;
     switch (d) {
       case "open": {
-        onlyKeys(raw, ["id", "do", "url"], w);
+        onlyKeys2(raw, ["id", "do", "url"], w);
         const url = inputValue(raw.url, `${w}.url`, ctx.inputs);
         if (!url.startsWith("$")) {
           let u = null;
@@ -2375,223 +3389,247 @@
             u = new URL(url);
           } catch {
           }
-          if (!u || u.protocol !== "https:" || !ctx.hosts.includes(u.hostname.toLowerCase())) bad(`${w}.url must be $link or an https URL on a plan host`);
+          if (!u || u.protocol !== "https:" || !ctx.hosts.includes(u.hostname.toLowerCase())) bad2(`${w}.url must be $link or an https URL on a plan host`);
         }
         return;
       }
       case "wait": {
-        onlyKeys(raw, ["id", "do", "any", "until", "timeout", "timeoutFirst", "timeoutAlt", "alert", "timeoutMs"], w);
-        if ("any" in raw === "until" in raw) bad(`${w} needs exactly one of any, until`);
+        onlyKeys2(raw, ["id", "do", "any", "until", "timeout", "timeoutFirst", "timeoutAlt", "alert", "timeoutMs"], w);
+        if ("any" in raw === "until" in raw) bad2(`${w} needs exactly one of any, until`);
         if ("any" in raw) {
-          if (nested) bad(`${w}: any/go only at the top level`);
-          if (!Array.isArray(raw.any) || !raw.any.length || raw.any.length > 12) bad(`${w}.any must be 1..12 entries`);
+          if (nested) bad2(`${w}: any/go only at the top level`);
+          if (!Array.isArray(raw.any) || !raw.any.length || raw.any.length > 12) bad2(`${w}.any must be 1..12 entries`);
           for (const [i, a] of raw.any.entries()) {
-            if (!isObj(a)) return bad(`${w}.any[${i}] must be an object`);
-            onlyKeys(a, ["when", "go", "opened"], `${w}.any[${i}]`);
-            cond(a.when, `${w}.any[${i}].when`);
-            str(a.go, `${w}.any[${i}].go`, 48);
-            if ("opened" in a && !OPENED.includes(a.opened)) bad(`${w}.any[${i}].opened is not known`);
+            if (!isObj2(a)) return bad2(`${w}.any[${i}] must be an object`);
+            onlyKeys2(a, ["when", "go", "opened"], `${w}.any[${i}]`);
+            cond2(a.when, `${w}.any[${i}].when`);
+            str2(a.go, `${w}.any[${i}].go`, 48);
+            if ("opened" in a && !OPENED.includes(a.opened)) bad2(`${w}.any[${i}].opened is not known`);
           }
-        } else cond(raw.until, `${w}.until`);
-        code(raw.timeout, `${w}.timeout`);
-        if ("timeoutFirst" in raw) code(raw.timeoutFirst, `${w}.timeoutFirst`);
-        if ("alert" in raw) code(raw.alert, `${w}.alert`);
+        } else cond2(raw.until, `${w}.until`);
+        code2(raw.timeout, `${w}.timeout`);
+        if ("timeoutFirst" in raw) code2(raw.timeoutFirst, `${w}.timeoutFirst`);
+        if ("alert" in raw) code2(raw.alert, `${w}.alert`);
         if ("timeoutAlt" in raw) {
           const a = raw.timeoutAlt;
-          if (!isObj(a)) return bad(`${w}.timeoutAlt must be an object`);
-          onlyKeys(a, ["when", "code"], `${w}.timeoutAlt`);
-          cond(a.when, `${w}.timeoutAlt.when`);
-          code(a.code, `${w}.timeoutAlt.code`);
+          if (!isObj2(a)) return bad2(`${w}.timeoutAlt must be an object`);
+          onlyKeys2(a, ["when", "code"], `${w}.timeoutAlt`);
+          cond2(a.when, `${w}.timeoutAlt.when`);
+          code2(a.code, `${w}.timeoutAlt.code`);
         }
-        if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 1, MAX_MS2);
+        if ("timeoutMs" in raw) int2(raw.timeoutMs, `${w}.timeoutMs`, 1, MAX_MS2);
         return;
       }
       case "click": {
-        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "follow", "landed", "retryKeepInTab", "delayMs", "else"], w);
-        if (!("selector" in raw || "clickable" in raw || "orText" in raw)) bad(`${w} needs selector, clickable or orText`);
-        if ("selector" in raw) str(raw.selector, `${w}.selector`);
-        if ("clickable" in raw) str(raw.clickable, `${w}.clickable`);
-        if ("orText" in raw) rx(raw.orText, `${w}.orText`);
+        onlyKeys2(raw, ["id", "do", "selector", "clickable", "orText", "follow", "landed", "retryKeepInTab", "delayMs", "else"], w);
+        if (!("selector" in raw || "clickable" in raw || "orText" in raw)) bad2(`${w} needs selector, clickable or orText`);
+        if ("selector" in raw) str2(raw.selector, `${w}.selector`);
+        if ("clickable" in raw) str2(raw.clickable, `${w}.clickable`);
+        if ("orText" in raw) rx2(raw.orText, `${w}.orText`);
         if ("follow" in raw) {
-          if (raw.follow !== "new-tab-or-same") bad(`${w}.follow must be "new-tab-or-same"`);
-          if (nested) bad(`${w}: follow only at the top level`);
-          if (!("landed" in raw)) bad(`${w}.follow needs a landed condition`);
-          cond(raw.landed, `${w}.landed`);
+          if (raw.follow !== "new-tab-or-same") bad2(`${w}.follow must be "new-tab-or-same"`);
+          if (nested) bad2(`${w}: follow only at the top level`);
+          if (!("landed" in raw)) bad2(`${w}.follow needs a landed condition`);
+          cond2(raw.landed, `${w}.landed`);
           const l = raw.landed;
-          if ("changed" in l) bad(`${w}.landed cannot use changed`);
-        } else if ("landed" in raw || "retryKeepInTab" in raw) bad(`${w}: landed and retryKeepInTab need follow`);
-        if ("retryKeepInTab" in raw && typeof raw.retryKeepInTab !== "boolean") bad(`${w}.retryKeepInTab must be a boolean`);
-        if ("delayMs" in raw) int(raw.delayMs, `${w}.delayMs`, 0, MAX_MS2);
-        if ("else" in raw) code(raw.else, `${w}.else`);
+          if ("changed" in l) bad2(`${w}.landed cannot use changed`);
+        } else if ("landed" in raw || "retryKeepInTab" in raw) bad2(`${w}: landed and retryKeepInTab need follow`);
+        if ("retryKeepInTab" in raw && typeof raw.retryKeepInTab !== "boolean") bad2(`${w}.retryKeepInTab must be a boolean`);
+        if ("delayMs" in raw) int2(raw.delayMs, `${w}.delayMs`, 0, MAX_MS2);
+        if ("else" in raw) code2(raw.else, `${w}.else`);
         return;
       }
       case "fill": {
-        onlyKeys(raw, ["id", "do", "selector", "value", "submit", "submitButton", "buttons", "submitText", "delayMs", "else"], w);
-        str(raw.selector, `${w}.selector`);
-        if (!str(raw.value, `${w}.value`).startsWith("$")) bad(`${w}.value must be $link or $email`);
+        onlyKeys2(raw, ["id", "do", "selector", "value", "submit", "submitButton", "buttons", "submitText", "delayMs", "else"], w);
+        str2(raw.selector, `${w}.selector`);
+        if (!str2(raw.value, `${w}.value`).startsWith("$")) bad2(`${w}.value must be $link or $email`);
         inputValue(raw.value, `${w}.value`, ctx.inputs);
-        if ("submit" in raw && typeof raw.submit !== "boolean") bad(`${w}.submit must be a boolean`);
-        if ("submitButton" in raw) str(raw.submitButton, `${w}.submitButton`);
-        if ("buttons" in raw) str(raw.buttons, `${w}.buttons`);
-        if ("submitText" in raw) rx(raw.submitText, `${w}.submitText`);
-        if ("delayMs" in raw) int(raw.delayMs, `${w}.delayMs`, 0, MAX_MS2);
-        if ("else" in raw) code(raw.else, `${w}.else`);
+        if ("submit" in raw && typeof raw.submit !== "boolean") bad2(`${w}.submit must be a boolean`);
+        if ("submitButton" in raw) str2(raw.submitButton, `${w}.submitButton`);
+        if ("buttons" in raw) str2(raw.buttons, `${w}.buttons`);
+        if ("submitText" in raw) rx2(raw.submitText, `${w}.submitText`);
+        if ("delayMs" in raw) int2(raw.delayMs, `${w}.delayMs`, 0, MAX_MS2);
+        if ("else" in raw) code2(raw.else, `${w}.else`);
         return;
       }
       case "read": {
-        onlyKeys(raw, ["id", "do", "into", "all", "fields", "secret", "parse"], w);
-        const into = str(raw.into, `${w}.into`, 48);
-        if (!ID_RE.test(into)) bad(`${w}.into is not a valid name`);
-        if ("all" in raw === "fields" in raw) bad(`${w} needs exactly one of all, fields`);
-        if ("all" in raw) str(raw.all, `${w}.all`);
+        onlyKeys2(raw, ["id", "do", "into", "all", "fields", "secret", "parse"], w);
+        const into = str2(raw.into, `${w}.into`, 48);
+        if (!ID_RE2.test(into)) bad2(`${w}.into is not a valid name`);
+        if ("all" in raw === "fields" in raw) bad2(`${w} needs exactly one of all, fields`);
+        if ("all" in raw) str2(raw.all, `${w}.all`);
         const names = [];
         if ("fields" in raw) {
-          if (!isObj(raw.fields) || !Object.keys(raw.fields).length || Object.keys(raw.fields).length > 12) bad(`${w}.fields must hold 1..12 entries`);
+          if (!isObj2(raw.fields) || !Object.keys(raw.fields).length || Object.keys(raw.fields).length > 12) bad2(`${w}.fields must hold 1..12 entries`);
           for (const [k, f] of Object.entries(raw.fields)) {
-            if (!ID_RE.test(k)) bad(`${w}.fields: bad name "${k}"`);
-            if (!isObj(f)) return bad(`${w}.fields.${k} must be an object`);
-            onlyKeys(f, ["label", "selector", "regex"], `${w}.fields.${k}`);
-            if (Object.keys(f).length !== 1) bad(`${w}.fields.${k} needs exactly one of label, selector, regex`);
-            if ("label" in f) str(f.label, `${w}.fields.${k}.label`);
-            if ("selector" in f) str(f.selector, `${w}.fields.${k}.selector`);
-            if ("regex" in f) rx(f.regex, `${w}.fields.${k}.regex`);
+            if (!ID_RE2.test(k)) bad2(`${w}.fields: bad name "${k}"`);
+            if (!isObj2(f)) return bad2(`${w}.fields.${k} must be an object`);
+            onlyKeys2(f, ["label", "selector", "regex"], `${w}.fields.${k}`);
+            if (Object.keys(f).length !== 1) bad2(`${w}.fields.${k} needs exactly one of label, selector, regex`);
+            if ("label" in f) str2(f.label, `${w}.fields.${k}.label`);
+            if ("selector" in f) str2(f.selector, `${w}.fields.${k}.selector`);
+            if ("regex" in f) rx2(f.regex, `${w}.fields.${k}.regex`);
             names.push(k);
           }
         }
         if ("secret" in raw) {
-          if (!Array.isArray(raw.secret) || raw.secret.some((s) => typeof s !== "string" || !names.includes(s))) bad(`${w}.secret must list field names`);
+          if (!Array.isArray(raw.secret) || raw.secret.some((s) => typeof s !== "string" || !names.includes(s))) bad2(`${w}.secret must list field names`);
         }
         if ("parse" in raw) {
-          if (raw.parse !== "card") bad(`${w}.parse must be "card"`);
-          if (!inLoop) bad(`${w}: parse only inside repeat`);
+          if (raw.parse !== "card") bad2(`${w}.parse must be "card"`);
+          if (!inLoop) bad2(`${w}: parse only inside repeat`);
         }
         ctx.vars.add(into);
         return;
       }
       case "shoot": {
-        onlyKeys(raw, ["id", "do", "selector", "into"], w);
-        str(raw.selector, `${w}.selector`);
-        const into = str(raw.into, `${w}.into`, 48);
-        if (!ID_RE.test(into)) bad(`${w}.into is not a valid name`);
+        onlyKeys2(raw, ["id", "do", "selector", "into"], w);
+        str2(raw.selector, `${w}.selector`);
+        const into = str2(raw.into, `${w}.into`, 48);
+        if (!ID_RE2.test(into)) bad2(`${w}.into is not a valid name`);
         ctx.vars.add(into);
         return;
       }
       case "post": {
-        onlyKeys(raw, ["id", "do", "to", "body", "else"], w);
-        const to = str(raw.to, `${w}.to`, 48);
-        if (!Object.prototype.hasOwnProperty.call(PLAN_ENDPOINTS, to)) bad(`${w}.to "${to}" is not a known endpoint`);
-        if (!isObj(raw.body) || Object.keys(raw.body).length > 12) bad(`${w}.body must be an object`);
+        onlyKeys2(raw, ["id", "do", "to", "body", "else"], w);
+        const to = str2(raw.to, `${w}.to`, 48);
+        if (!Object.prototype.hasOwnProperty.call(PLAN_ENDPOINTS, to)) bad2(`${w}.to "${to}" is not a known endpoint`);
+        if (!isObj2(raw.body) || Object.keys(raw.body).length > 12) bad2(`${w}.body must be an object`);
         for (const [k, v] of Object.entries(raw.body)) {
-          if (!ID_RE.test(k)) bad(`${w}.body: bad key "${k}"`);
-          const s = str(v, `${w}.body.${k}`, 80);
-          if (!/^\$[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)?$/.test(s)) bad(`${w}.body.${k} must be a $variable`);
+          if (!ID_RE2.test(k)) bad2(`${w}.body: bad key "${k}"`);
+          const s = str2(v, `${w}.body.${k}`, 80);
+          if (!/^\$[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)?$/.test(s)) bad2(`${w}.body.${k} must be a $variable`);
         }
-        if ("else" in raw) code(raw.else, `${w}.else`);
+        if ("else" in raw) code2(raw.else, `${w}.else`);
         return;
       }
       case "repeat": {
-        onlyKeys(raw, ["id", "do", "max", "steps", "onMax"], w);
-        if (nested) bad(`${w}: repeat cannot nest`);
-        int(raw.max, `${w}.max`, 1, PLAN_CAPS.repeat);
-        if (!Array.isArray(raw.steps) || !raw.steps.length) bad(`${w}.steps must be a non-empty list`);
-        if ("onMax" in raw) code(raw.onMax, `${w}.onMax`);
-        for (const s of raw.steps) step(s, ctx, true, true);
+        onlyKeys2(raw, ["id", "do", "max", "steps", "onMax"], w);
+        if (nested) bad2(`${w}: repeat cannot nest`);
+        int2(raw.max, `${w}.max`, 1, PLAN_CAPS.repeat);
+        if (!Array.isArray(raw.steps) || !raw.steps.length) bad2(`${w}.steps must be a non-empty list`);
+        if ("onMax" in raw) code2(raw.onMax, `${w}.onMax`);
+        for (const s of raw.steps) step2(s, ctx, true, true);
         return;
       }
       case "stopIf": {
-        onlyKeys(raw, ["id", "do", "when"], w);
-        if (!inLoop) bad(`${w}: stopIf only inside repeat`);
-        cond(raw.when, `${w}.when`, { counter: true });
+        onlyKeys2(raw, ["id", "do", "when"], w);
+        if (!inLoop) bad2(`${w}: stopIf only inside repeat`);
+        cond2(raw.when, `${w}.when`, { counter: true });
         return;
       }
       case "go": {
-        onlyKeys(raw, ["id", "do", "to"], w);
-        if (nested) bad(`${w}: go only at the top level`);
-        str(raw.to, `${w}.to`, 48);
+        onlyKeys2(raw, ["id", "do", "to"], w);
+        if (nested) bad2(`${w}: go only at the top level`);
+        str2(raw.to, `${w}.to`, 48);
         return;
       }
       case "fail": {
-        onlyKeys(raw, ["id", "do", "code"], w);
-        code(raw.code, `${w}.code`);
+        onlyKeys2(raw, ["id", "do", "code"], w);
+        code2(raw.code, `${w}.code`);
         return;
       }
       default:
-        return bad(`${w}: unknown step "${String(d).slice(0, 40)}"`);
+        return bad2(`${w}: unknown step "${String(d).slice(0, 40)}"`);
     }
   }
   function gotoTargets(steps, top) {
     for (const s of steps) {
-      if (s.do === "go" && !top.has(s.to)) bad(`step "${String(s.id)}": go target "${String(s.to)}" is not a top-level step`);
+      if (s.do === "go" && !top.has(s.to)) bad2(`step "${String(s.id)}": go target "${String(s.to)}" is not a top-level step`);
       if (s.do === "wait" && Array.isArray(s.any)) {
-        for (const a of s.any) if (!top.has(a.go)) bad(`step "${String(s.id)}": go target "${a.go}" is not a top-level step`);
+        for (const a of s.any) if (!top.has(a.go)) bad2(`step "${String(s.id)}": go target "${a.go}" is not a top-level step`);
       }
     }
   }
   function checkPlan(raw) {
-    if (!isObj(raw)) return bad("plan must be an object");
-    onlyKeys(raw, ["hosts", "inputs", "limits", "timing", "page", "patterns", "steps"], "plan");
-    if (!Array.isArray(raw.hosts) || !raw.hosts.length || raw.hosts.length > 8) bad("hosts must be 1..8 hostnames");
-    const hosts = raw.hosts.map((h) => str(h, "host", 253).toLowerCase());
-    for (const h of hosts) if (!PLAN_HOST_ALLOWLIST.includes(h)) bad(`host "${h}" is outside the bundled allowlist`);
-    if (!Array.isArray(raw.inputs) || raw.inputs.some((i) => !PLAN_INPUTS.includes(i))) bad("inputs must be from link, email, orderId");
+    if (!isObj2(raw)) return bad2("plan must be an object");
+    onlyKeys2(raw, ["hosts", "inputs", "limits", "timing", "page", "patterns", "steps"], "plan");
+    if (!Array.isArray(raw.hosts) || !raw.hosts.length || raw.hosts.length > 8) bad2("hosts must be 1..8 hostnames");
+    const hosts = raw.hosts.map((h) => str2(h, "host", 253).toLowerCase());
+    for (const h of hosts) if (!PLAN_HOST_ALLOWLIST.includes(h)) bad2(`host "${h}" is outside the bundled allowlist`);
+    if (!Array.isArray(raw.inputs) || raw.inputs.some((i) => !PLAN_INPUTS.includes(i))) bad2("inputs must be from link, email, orderId");
     const inputs = raw.inputs;
     if ("limits" in raw) {
       const l = raw.limits;
-      if (!isObj(l)) return bad("limits must be an object");
-      onlyKeys(l, ["steps", "repeat", "runMs", "tabs"], "limits");
+      if (!isObj2(l)) return bad2("limits must be an object");
+      onlyKeys2(l, ["steps", "repeat", "runMs", "tabs"], "limits");
       for (const k of ["steps", "repeat", "runMs", "tabs"]) {
-        if (k in l) int(l[k], `limits.${k}`, 1, PLAN_CAPS[k]);
+        if (k in l) int2(l[k], `limits.${k}`, 1, PLAN_CAPS[k]);
       }
     }
     if ("timing" in raw) {
       const t = raw.timing;
-      if (!isObj(t)) return bad("timing must be an object");
-      onlyKeys(t, ["pollMs", "waitMs", "newTabWaitMs"], "timing");
-      if ("pollMs" in t) int(t.pollMs, "timing.pollMs", 100, MAX_MS2);
-      for (const k of ["waitMs", "newTabWaitMs"]) if (k in t) int(t[k], `timing.${k}`, 1, MAX_MS2);
+      if (!isObj2(t)) return bad2("timing must be an object");
+      onlyKeys2(t, ["pollMs", "waitMs", "newTabWaitMs"], "timing");
+      if ("pollMs" in t) int2(t.pollMs, "timing.pollMs", 100, MAX_MS2);
+      for (const k of ["waitMs", "newTabWaitMs"]) if (k in t) int2(t[k], `timing.${k}`, 1, MAX_MS2);
     }
     const p = raw.page;
-    if (!isObj(p)) return bad("page must be an object");
-    onlyKeys(p, ["clickables", "labelCells", "alert", "alertText", "botCheck", "botCheckText"], "page");
-    for (const k of ["clickables", "labelCells", "alert", "botCheck"]) if (k in p) str(p[k], `page.${k}`);
-    for (const k of ["clickables", "labelCells", "alert", "alertText", "botCheck", "botCheckText"]) if (!(k in p)) bad(`page.${k} is required`);
-    rx(p.alertText, "page.alertText");
-    rx(p.botCheckText, "page.botCheckText");
+    if (!isObj2(p)) return bad2("page must be an object");
+    onlyKeys2(p, ["clickables", "labelCells", "alert", "alertText", "botCheck", "botCheckText"], "page");
+    for (const k of ["clickables", "labelCells", "alert", "botCheck"]) if (k in p) str2(p[k], `page.${k}`);
+    for (const k of ["clickables", "labelCells", "alert", "alertText", "botCheck", "botCheckText"]) if (!(k in p)) bad2(`page.${k} is required`);
+    rx2(p.alertText, "page.alertText");
+    rx2(p.botCheckText, "page.botCheckText");
     if ("patterns" in raw) {
-      if (!isObj(raw.patterns)) return bad("patterns must be an object");
+      if (!isObj2(raw.patterns)) return bad2("patterns must be an object");
       for (const [k, v] of Object.entries(raw.patterns)) {
-        if (!ID_RE.test(k)) bad(`patterns: bad name "${k}"`);
-        rx(v, `patterns.${k}`);
+        if (!ID_RE2.test(k)) bad2(`patterns: bad name "${k}"`);
+        rx2(v, `patterns.${k}`);
       }
     }
-    if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
+    if (!Array.isArray(raw.steps) || !raw.steps.length) return bad2("steps must be a non-empty list");
     const ctx = { ids: /* @__PURE__ */ new Set(), top: /* @__PURE__ */ new Set(), plan: raw, inputs, hosts, count: 0, vars: /* @__PURE__ */ new Set() };
-    for (const s of raw.steps) if (isObj(s) && typeof s.id === "string") ctx.top.add(s.id);
-    for (const s of raw.steps) step(s, ctx, false, false);
+    for (const s of raw.steps) if (isObj2(s) && typeof s.id === "string") ctx.top.add(s.id);
+    for (const s of raw.steps) step2(s, ctx, false, false);
     gotoTargets(raw.steps, ctx.top);
     const lim = effectiveLimits({ limits: raw.limits });
-    if (ctx.count > lim.steps) bad(`plan has ${ctx.count} steps, over its limit of ${lim.steps}`);
+    if (ctx.count > lim.steps) bad2(`plan has ${ctx.count} steps, over its limit of ${lim.steps}`);
   }
   function validatePlan(raw) {
     try {
       checkPlan(raw);
       return { ok: true };
     } catch (e) {
-      if (e instanceof Bad) return { ok: false, reason: e.message };
+      if (e instanceof Bad2) return { ok: false, reason: e.message };
       return { ok: false, reason: "plan could not be checked" };
     }
   }
   function validatePlanFile(raw) {
-    if (!isObj(raw)) return { ok: false, reason: "plan file must be an object" };
-    for (const k of Object.keys(raw)) if (k !== "version" && k !== "plans") return { ok: false, reason: `unknown top-level key "${k}"` };
+    if (!isObj2(raw)) return { ok: false, reason: "plan file must be an object" };
+    for (const k of Object.keys(raw)) if (k !== "version" && k !== "plans" && k !== "commands" && k !== "schema") return { ok: false, reason: `unknown top-level key "${k}"` };
     if (typeof raw.version !== "number" || !Number.isInteger(raw.version) || raw.version < 1) return { ok: false, reason: "version must be a positive integer" };
-    if (!isObj(raw.plans)) return { ok: false, reason: "plans must be an object" };
-    for (const [name, plan] of Object.entries(raw.plans)) {
-      if (!ID_RE.test(name)) return { ok: false, reason: `bad plan name "${name}"` };
+    if (!isObj2(raw.plans)) return { ok: false, reason: "plans must be an object" };
+    const plans = {};
+    const plans2 = {};
+    const unavailable = {};
+    for (const [name2, plan] of Object.entries(raw.plans)) {
+      if (!ID_RE2.test(name2)) return { ok: false, reason: `bad plan name "${name2}"` };
+      if (isObj2(plan) && plan.format === 2) {
+        const why = unavailableReason(plan);
+        if (why) {
+          unavailable[name2] = why;
+          continue;
+        }
+        const c2 = validatePlan2(plan);
+        if (c2.ok) plans2[name2] = plan;
+        else unavailable[name2] = `invalid: ${c2.reason}`.slice(0, 200);
+        continue;
+      }
       const c = validatePlan(plan);
-      if (!c.ok) return { ok: false, reason: `plan "${name}": ${c.reason}` };
+      if (!c.ok) return { ok: false, reason: `plan "${name2}": ${c.reason}` };
+      plans[name2] = plan;
     }
-    return { ok: true, file: raw };
+    let commands;
+    if ("commands" in raw) {
+      if (!isObj2(raw.commands)) return { ok: false, reason: "commands must be an object" };
+      commands = {};
+      for (const [type, target] of Object.entries(raw.commands)) {
+        if (!/^[A-Z][A-Z0-9_]{2,40}$/.test(type) || typeof target !== "string" || !ID_RE2.test(target)) return { ok: false, reason: `bad command mapping "${type}"` };
+        commands[type] = target;
+      }
+    }
+    return { ok: true, file: { version: raw.version, plans, plans2, unavailable, ...commands ? { commands } : {} } };
   }
   var bundledCheck2 = validatePlanFile(plans_default_default);
   var BUNDLED_PLANS = bundledCheck2.ok ? bundledCheck2.file : null;
@@ -2664,10 +3702,10 @@
     return egiftErrorCode("page", e).replace(/^error-page/, "plan-error");
   }
   var kindOf = (c) => ["exists", "clickable", "label", "text", "alert", "counterAtEnd"].find((k) => k in c) ?? "cond";
-  async function runPlan(name, plan, version, driver, inputs, opts = {}) {
+  async function runPlan(name2, plan, version, driver, inputs, opts = {}) {
     const lim = effectiveLimits(plan);
     const timing = effectiveTiming(plan);
-    const hook = (planHooks[name] ?? (() => noHook))(plan);
+    const hook = (planHooks[name2] ?? (() => noHook))(plan);
     const st = { cards: 0, saved: 0, images: 0, named: 0, mismatched: 0, total: 0 };
     const vars = {};
     const lastSeen = {};
@@ -2680,7 +3718,7 @@
     let cur = "";
     let failure = null;
     let failedStep;
-    const failFlow = (code2, step2) => ({ fail: code2, step: step2 });
+    const failFlow = (code3, step3) => ({ fail: code3, step: step3 });
     const inputOf = (v) => v === "$link" ? inputs.link : v === "$email" ? inputs.email : v;
     const need = () => {
       if (tab == null) throw new Error("no tab");
@@ -2692,47 +3730,47 @@
       if (c.changed && c.label) return r.labels[i] != null && r.labels[i] !== lastSeen[c.label];
       return true;
     };
-    async function wait(step2, iter) {
+    async function wait(step3, iter) {
       const t = need();
-      const list = [...step2.any?.map((a) => a.when) ?? [], ...step2.until ? [step2.until] : []];
-      const altAt = list.length;
-      if (step2.timeoutAlt) list.push(step2.timeoutAlt.when);
-      const req = conds(list);
-      const hold = botHold(step2.timeoutMs ?? timing.waitMs, driver.now(), BOT_HOLD_MS);
+      const list2 = [...step3.any?.map((a) => a.when) ?? [], ...step3.until ? [step3.until] : []];
+      const altAt = list2.length;
+      if (step3.timeoutAlt) list2.push(step3.timeoutAlt.when);
+      const req = conds(list2);
+      const hold = botHold(step3.timeoutMs ?? timing.waitMs, driver.now(), BOT_HOLD_MS);
       const tag = (m) => hold.held ? `${m} after botCheck` : m;
-      let last = null;
+      let last2 = null;
       while (driver.now() < hold.deadline) {
         await driver.sleep(timing.pollMs);
         try {
           const r = await driver.probe(t, req);
           if (!r) continue;
-          last = r;
-          if (step2.any) {
-            for (const [i, a] of step2.any.entries()) {
+          last2 = r;
+          if (step3.any) {
+            for (const [i, a] of step3.any.entries()) {
               if (!holds(a.when, i, r)) continue;
               if (a.opened) st.opened = a.opened;
               return { flow: { go: a.go }, matched: tag(`any[${i}]:${kindOf(a.when)}`) };
             }
-          } else if (step2.until && holds(step2.until, 0, r)) return { flow: "next", matched: tag(`until:${kindOf(step2.until)}`) };
-          if (r.alert && step2.alert) return { flow: failFlow(step2.alert, step2.id), matched: "alert" };
+          } else if (step3.until && holds(step3.until, 0, r)) return { flow: "next", matched: tag(`until:${kindOf(step3.until)}`) };
+          if (r.alert && step3.alert) return { flow: failFlow(step3.alert, step3.id), matched: "alert" };
           if (hold.seen(!!r.botCheck, driver.now())) await driver.showTab?.(t).catch(() => {
           });
         } catch {
         }
       }
-      let code2 = iter === 0 && step2.timeoutFirst ? step2.timeoutFirst : step2.timeout;
-      if (step2.timeoutAlt && last && last.hits[altAt]) code2 = step2.timeoutAlt.code;
-      if (last?.botCheck) {
-        code2 = "bot-check";
+      let code3 = iter === 0 && step3.timeoutFirst ? step3.timeoutFirst : step3.timeout;
+      if (step3.timeoutAlt && last2 && last2.hits[altAt]) code3 = step3.timeoutAlt.code;
+      if (last2?.botCheck) {
+        code3 = "bot-check";
         driver.keepOpen?.(t);
       }
-      return { flow: failFlow(code2, step2.id), matched: last?.botCheck ? "botCheck" : "timeout" };
+      return { flow: failFlow(code3, step3.id), matched: last2?.botCheck ? "botCheck" : "timeout" };
     }
-    async function follow(step2, spec) {
+    async function follow(step3, spec) {
       let t = need();
       const watcher = driver.watch(t);
-      const landed = conds([step2.landed]);
-      const attempts = step2.retryKeepInTab ? ["new-tab", "kept-in-tab"] : ["new-tab"];
+      const landed = conds([step3.landed]);
+      const attempts = step3.retryKeepInTab ? ["new-tab", "kept-in-tab"] : ["new-tab"];
       let opened;
       let child;
       const adoptChild = (id) => {
@@ -2741,11 +3779,11 @@
         return true;
       };
       for (const attempt of attempts) {
-        await driver.sleep(step2.delayMs ?? 0);
+        await driver.sleep(step3.delayMs ?? 0);
         if (attempt === "kept-in-tab") await driver.keepInTab(t);
         const r = await driver.click(t, spec, CLICK_DENY_SOURCE);
-        if (r === "denied") return { flow: failFlow("click-denied", step2.id) };
-        if (r === "none") return { flow: failFlow(step2.else ?? "no-open-button", step2.id) };
+        if (r === "denied") return { flow: failFlow("click-denied", step3.id) };
+        if (r === "none") return { flow: failFlow(step3.else ?? "no-open-button", step3.id) };
         const deadline = driver.now() + timing.newTabWaitMs;
         while (driver.now() < deadline) {
           await driver.sleep(timing.pollMs);
@@ -2774,58 +3812,58 @@
         }
       }
       if (child != null) {
-        if (!adoptChild(child)) return { flow: failFlow("plan-failed", step2.id) };
+        if (!adoptChild(child)) return { flow: failFlow("plan-failed", step3.id) };
         t = child;
         tab = t;
       }
       if (opened) st.opened = opened;
       return { flow: "next", matched: opened ?? "none" };
     }
-    async function exec(step2, iter) {
-      switch (step2.do) {
+    async function exec(step3, iter) {
+      switch (step3.do) {
         case "open": {
-          const url = inputOf(step2.url);
-          if (!hostOk(url, plan.hosts)) return { flow: failFlow("link-rejected", step2.id) };
-          if (++opens > lim.tabs) return { flow: failFlow("plan-failed", step2.id) };
+          const url = inputOf(step3.url);
+          if (!hostOk(url, plan.hosts)) return { flow: failFlow("link-rejected", step3.id) };
+          if (++opens > lim.tabs) return { flow: failFlow("plan-failed", step3.id) };
           tab = await driver.open(url);
           return { flow: "next" };
         }
         case "wait":
-          return wait(step2, iter);
+          return wait(step3, iter);
         case "click": {
-          const spec = { page: plan.page, selector: step2.selector, clickable: step2.clickable, orText: step2.orText };
-          if (step2.follow) return follow(step2, spec);
-          await driver.sleep(step2.delayMs ?? 0);
+          const spec = { page: plan.page, selector: step3.selector, clickable: step3.clickable, orText: step3.orText };
+          if (step3.follow) return follow(step3, spec);
+          await driver.sleep(step3.delayMs ?? 0);
           const r = await driver.click(need(), spec, CLICK_DENY_SOURCE);
-          if (r === "denied") return { flow: failFlow("click-denied", step2.id) };
-          if (r === "none") return { flow: failFlow(step2.else ?? "ended-early", step2.id) };
+          if (r === "denied") return { flow: failFlow("click-denied", step3.id) };
+          if (r === "none") return { flow: failFlow(step3.else ?? "ended-early", step3.id) };
           return { flow: "next" };
         }
         case "fill": {
           if (dry) return { flow: "halt", matched: "skipped" };
           const spec = {
-            selector: step2.selector,
-            submit: step2.submit,
-            submitButton: step2.submitButton ?? 'button[type="submit"], input[type="submit"]',
-            buttons: step2.buttons ?? "button",
-            submitText: step2.submitText ?? "submit|continue|next|view|access"
+            selector: step3.selector,
+            submit: step3.submit,
+            submitButton: step3.submitButton ?? 'button[type="submit"], input[type="submit"]',
+            buttons: step3.buttons ?? "button",
+            submitText: step3.submitText ?? "submit|continue|next|view|access"
           };
-          const ok = await driver.fill(need(), spec, inputOf(step2.value), CLICK_DENY_SOURCE);
-          if (!ok && step2.else) return { flow: failFlow(step2.else, step2.id) };
-          await driver.sleep(step2.delayMs ?? 0);
+          const ok = await driver.fill(need(), spec, inputOf(step3.value), CLICK_DENY_SOURCE);
+          if (!ok && step3.else) return { flow: failFlow(step3.else, step3.id) };
+          await driver.sleep(step3.delayMs ?? 0);
           return { flow: "next" };
         }
         case "read": {
-          const spec = { page: plan.page, fields: step2.fields, all: step2.all };
-          const notRead = () => ({ flow: failFlow(st.cards ? "ended-early" : "page-timeout", step2.id) });
-          if (!step2.parse) {
+          const spec = { page: plan.page, fields: step3.fields, all: step3.all };
+          const notRead = () => ({ flow: failFlow(st.cards ? "ended-early" : "page-timeout", step3.id) });
+          if (!step3.parse) {
             const res = await driver.read(need(), spec);
             if (!res) return notRead();
-            if (step2.all) {
-              vars[step2.into] = res.all;
+            if (step3.all) {
+              vars[step3.into] = res.all;
               return { flow: "next" };
             }
-            vars[step2.into] = res.fields;
+            vars[step3.into] = res.fields;
             return { flow: "next" };
           }
           const deadline = driver.now() + timing.waitMs;
@@ -2846,82 +3884,82 @@
               lastErr = e;
             }
             if (!res) continue;
-            for (const [k, f] of Object.entries(step2.fields ?? {})) {
+            for (const [k, f] of Object.entries(step3.fields ?? {})) {
               const v = res.fields[k];
               if (f.label && v) lastSeen[f.label] = v;
             }
-            vars[step2.into] = res.fields;
-            const code2 = hook.parse(step2.parse, res.fields, vars, st);
-            if (code2 === NOT_READY) continue;
-            if (code2) return { flow: failFlow(code2, step2.id) };
+            vars[step3.into] = res.fields;
+            const code3 = hook.parse(step3.parse, res.fields, vars, st);
+            if (code3 === NOT_READY) continue;
+            if (code3) return { flow: failFlow(code3, step3.id) };
             return { flow: "next", ...tries ? { matched: `retry:${tries}` } : {} };
           }
         }
         case "shoot": {
           if (dry) {
-            vars[step2.into] = null;
+            vars[step3.into] = null;
             return { flow: "next", matched: "skipped" };
           }
-          vars[step2.into] = await driver.shoot(need(), step2.selector).catch(() => null);
+          vars[step3.into] = await driver.shoot(need(), step3.selector).catch(() => null);
           return { flow: "next" };
         }
         case "post": {
           if (dry) return { flow: "next", matched: "skipped" };
-          let body = hook.postBody(step2.to, vars, inputs);
+          let body = hook.postBody(step3.to, vars, inputs);
           if (body === void 0) {
             const b = {};
-            for (const [k, ref] of Object.entries(step2.body)) {
-              const [v, field] = ref.slice(1).split(".");
+            for (const [k, ref] of Object.entries(step3.body)) {
+              const [v, field2] = ref.slice(1).split(".");
               const val = vars[v];
-              b[k] = field && val && typeof val === "object" ? val[field] : val;
+              b[k] = field2 && val && typeof val === "object" ? val[field2] : val;
             }
             body = b;
           }
           let ok = false;
           try {
-            ok = await driver.post(PLAN_ENDPOINTS[step2.to], body);
+            ok = await driver.post(PLAN_ENDPOINTS[step3.to], body);
           } catch {
             ok = false;
           }
-          if (!ok) return { flow: failFlow(step2.else ?? "save-failed", step2.id) };
+          if (!ok) return { flow: failFlow(step3.else ?? "save-failed", step3.id) };
           st.saved++;
           hook.afterPost(vars, st);
           return { flow: "next" };
         }
         case "repeat": {
-          const max = Math.min(step2.max, lim.repeat);
+          const max = Math.min(step3.max, lim.repeat);
           for (let i = 0; i < max; i++) {
-            const f = await runList(step2.steps, i, false);
+            const f = await runList(step3.steps, i, false);
             if (f === "break") return { flow: "next" };
             if (f !== "next") return { flow: f };
           }
-          return step2.onMax ? { flow: failFlow(step2.onMax, step2.id), matched: "max" } : { flow: "next", matched: "max" };
+          return step3.onMax ? { flow: failFlow(step3.onMax, step3.id), matched: "max" } : { flow: "next", matched: "max" };
         }
         case "stopIf": {
-          if (step2.when.counterAtEnd) {
+          if (step3.when.counterAtEnd) {
             const e = hook.atEnd(vars, st);
-            if (e.failure) return { flow: failFlow(e.failure, step2.id), matched: "counterAtEnd" };
+            if (e.failure) return { flow: failFlow(e.failure, step3.id), matched: "counterAtEnd" };
             return e.stop ? { flow: "break", matched: "counterAtEnd" } : { flow: "next" };
           }
-          const r = await driver.probe(need(), conds([step2.when]));
-          return r && holds(step2.when, 0, r) ? { flow: "break", matched: kindOf(step2.when) } : { flow: "next" };
+          const r = await driver.probe(need(), conds([step3.when]));
+          return r && holds(step3.when, 0, r) ? { flow: "break", matched: kindOf(step3.when) } : { flow: "next" };
         }
         case "go":
-          return { flow: { go: step2.to } };
+          return { flow: { go: step3.to } };
         case "fail":
-          return { flow: failFlow(step2.code, step2.id) };
+          return { flow: failFlow(step3.code, step3.id) };
       }
     }
     async function runList(steps, iter, top) {
       let i = 0;
       while (i < steps.length) {
-        const step2 = steps[i];
-        cur = step2.id;
-        if (++executed > lim.steps) return failFlow("plan-failed", step2.id);
-        if (driver.now() - start > lim.runMs) return failFlow("plan-failed", step2.id);
+        const step3 = steps[i];
+        cur = step3.id;
+        if (++executed > lim.steps) return failFlow("plan-failed", step3.id);
+        if (driver.now() - start > lim.runMs) return failFlow("plan-failed", step3.id);
         const t0 = driver.now();
-        const r = await exec(step2, iter);
-        if (trace.length < MAX_TRACE) trace.push({ stepId: step2.id, ...r.matched ? { matched: r.matched } : {}, ms: driver.now() - t0 });
+        const r = await exec(step3, iter);
+        if (trace.length < MAX_TRACE) trace.push({ stepId: step3.id, ...r.matched ? { matched: r.matched } : {}, ms: driver.now() - t0 });
         const f = r.flow;
         if (f === "next") {
           i++;
@@ -2929,7 +3967,7 @@
         }
         if (typeof f === "object" && "go" in f && top) {
           const at = steps.findIndex((s) => s.id === f.go);
-          if (at < 0) return failFlow("plan-failed", step2.id);
+          if (at < 0) return failFlow("plan-failed", step3.id);
           i = at;
           continue;
         }
@@ -2961,7 +3999,7 @@
   // src/lib/planPage.ts
   function planProbe(req) {
     const c = req.page;
-    const rx2 = (src, flags) => {
+    const rx3 = (src, flags) => {
       try {
         return src ? new RegExp(src, flags) : null;
       } catch {
@@ -2978,8 +4016,8 @@
     const text = (document.body?.innerText ?? "").slice(0, 1e5);
     const label = (e) => (e.value || e.textContent || "").trim();
     const clickables = qa(c.clickables);
-    const alertRe = rx2(c.alertText, "i");
-    const botRe = rx2(c.botCheckText, "i");
+    const alertRe = rx3(c.alertText, "i");
+    const botRe = rx3(c.botCheckText, "i");
     const labelled = (want) => {
       const w = want.trim().toLowerCase();
       if (!w) return null;
@@ -3010,7 +4048,7 @@
         value = labelled(k.label);
         hit = value != null;
       } else if (k.text !== void 0) {
-        const re = rx2(k.text, "i");
+        const re = rx3(k.text, "i");
         hit = !!re && re.test(text);
       } else if (k.alert) hit = alert;
       hits.push(hit);
@@ -3019,7 +4057,7 @@
     return { hits, labels, alert, botCheck };
   }
   function planClick(spec, deny, click = false) {
-    const rx2 = (src, flags) => {
+    const rx3 = (src, flags) => {
       try {
         return src ? new RegExp(src, flags) : null;
       } catch {
@@ -3034,14 +4072,14 @@
       }
     };
     const label = (e) => (e.value || e.textContent || "").trim();
-    const denyRe = rx2(deny, "i");
+    const denyRe = rx3(deny, "i");
     let el = qa(spec.selector)[0] ?? null;
     if (!el && spec.clickable) {
       const want = spec.clickable.toLowerCase();
       el = qa(spec.page.clickables).find((e) => label(e).toLowerCase().includes(want)) ?? null;
     }
     if (!el && spec.orText) {
-      const re = rx2(spec.orText, "i");
+      const re = rx3(spec.orText, "i");
       if (re) el = qa(spec.page.clickables).find((e) => re.test(label(e))) ?? null;
     }
     if (!el || el.disabled) return { status: "none" };
@@ -3062,15 +4100,15 @@
         return null;
       }
     };
-    const input = pick(document, spec.selector);
-    if (!input) return false;
+    const input2 = pick(document, spec.selector);
+    if (!input2) return false;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    input.focus();
-    setter?.call(input, value);
-    for (const type of ["input", "keyup", "change"]) input.dispatchEvent(new Event(type, { bubbles: true }));
-    input.blur();
+    input2.focus();
+    setter?.call(input2, value);
+    for (const type of ["input", "keyup", "change"]) input2.dispatchEvent(new Event(type, { bubbles: true }));
+    input2.blur();
     if (!spec.submit) return true;
-    const form = input.closest("form");
+    const form = input2.closest("form");
     let re = null;
     try {
       re = new RegExp(spec.submitText, "i");
@@ -3121,7 +4159,7 @@
       return rest || null;
     };
     const fields = {};
-    for (const [name, f] of Object.entries(spec.fields ?? {})) {
+    for (const [name2, f] of Object.entries(spec.fields ?? {})) {
       let v = null;
       if (f.label !== void 0) v = labelled(f.label);
       else if (f.selector !== void 0) {
@@ -3137,7 +4175,7 @@
         const m = re ? re.exec(text) : null;
         v = m ? m[1] ?? m[0] : null;
       }
-      fields[name] = v;
+      fields[name2] = v;
     }
     const all = spec.all ? qa(spec.all).map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean).slice(0, 60) : [];
     return { fields, all };
@@ -3256,6 +4294,7 @@
   var PLAN_PUBLIC_KEY_B64 = "xbcWJk6x2SGxbnBbVtOmBpuMp59DiRTQrb/fAGLNtEs=";
 
   // src/lib/planRemote.ts
+  var NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(",")}`;
   var PLAN_STORAGE_KEY = "remotePlans";
   var PLAN_STATUS_KEY = "remotePlansStatus";
   function chromeStore2() {
@@ -3289,8 +4328,8 @@
       const key = await subtle.importKey("raw", b64ToBytes(keyB64), { name: "Ed25519" }, false, ["verify"]);
       good = await subtle.verify({ name: "Ed25519" }, key, b64ToBytes(sig), new TextEncoder().encode(plans));
     } catch (e) {
-      const name = e?.name;
-      return { ok: false, code: name === "NotSupportedError" ? "no-webcrypto" : "bad-sig" };
+      const name2 = e?.name;
+      return { ok: false, code: name2 === "NotSupportedError" ? "no-webcrypto" : "bad-sig" };
     }
     if (!good) return { ok: false, code: "bad-sig" };
     let parsed;
@@ -3333,21 +4372,21 @@
     const store3 = deps2.store ?? chromeStore2();
     const now = deps2.now ?? Date.now;
     const bundled = deps2.bundled === void 0 ? BUNDLED_PLANS : deps2.bundled;
-    let code2 = "no-tracker";
+    let code3 = "no-tracker";
     let updated = false;
     try {
       const current = await verifiedStored(store3, deps2);
       const keyB64 = deps2.publicKeyB64 ?? PLAN_PUBLIC_KEY_B64;
       if (!keyB64) {
-        code2 = "no-key";
+        code3 = "no-key";
       } else if (tracker) {
         const headers = { ...tracker.headers };
         if (current?.stored.etag) headers["If-None-Match"] = current.stored.etag;
-        const res = await (deps2.fetch ?? fetch)(`${tracker.base.replace(/\/$/, "")}/api/extension/plans`, { headers, cache: "no-store" });
+        const res = await (deps2.fetch ?? fetch)(`${tracker.base.replace(/\/$/, "")}/api/extension/plans?${NEGOTIATION_QUERY}`, { headers, cache: "no-store" });
         if (res.status === 304 && current) {
-          code2 = "not-modified";
+          code3 = "not-modified";
         } else if (!res.ok) {
-          code2 = `http-${res.status}`;
+          code3 = `http-${res.status}`;
         } else {
           let body = null;
           try {
@@ -3356,25 +4395,33 @@
           }
           const b = body && typeof body === "object" ? body : {};
           const v = await verifyPlans(b.plans, b.sig, deps2);
-          if (!v.ok) code2 = v.code;
-          else if (v.file.version < Math.max(bundled?.version ?? 0, current?.file.version ?? 0)) code2 = "older";
+          if (!v.ok) code3 = v.code;
+          else if (v.file.version < Math.max(bundled?.version ?? 0, current?.file.version ?? 0)) code3 = "older";
           else {
             await store3.put({ plans: b.plans, sig: b.sig, etag: res.headers.get("ETag"), fetchedAt: now() });
-            code2 = "ok";
+            code3 = "ok";
             updated = true;
           }
         }
       }
     } catch {
-      code2 = "fetch-error";
+      code3 = "fetch-error";
     }
     const sel = await selectPlans(deps2);
-    const out = { source: sel.source, version: sel.file?.version ?? 0, code: code2, updated };
+    const out = { source: sel.source, version: sel.file?.version ?? 0, code: code3, updated };
     try {
-      await store3.putStatus({ source: out.source, version: out.version, code: code2, ts: now() });
+      await store3.putStatus({ source: out.source, version: out.version, code: code3, ts: now() });
     } catch {
     }
     return out;
+  }
+  function pickPlan(sel, name2) {
+    const f = sel.file;
+    const p = f?.plans2?.[name2];
+    if (f && p) return { kind: "plan", plan: p, version: f.version };
+    const why = f?.unavailable?.[name2];
+    if (f && why) return { kind: "unavailable", reason: why };
+    return { kind: "unknown" };
   }
 
   // src/background/egiftPlan.ts
@@ -3404,23 +4451,835 @@
     }
   }
 
-  // src/lib/trackCommand.ts
-  var AMAZON_ORDER2 = /^\d{3}-\d{7}-\d{7}$/;
-  function trackCommandPlan(payloadJson, settingsUserId, runActive) {
-    if (runActive) return { action: "wait" };
-    let p = null;
+  // src/lib/planGate.ts
+  var held = false;
+  function claimPlanRun() {
+    if (held) return false;
+    held = true;
+    return true;
+  }
+  function releasePlanRun() {
+    held = false;
+  }
+
+  // src/lib/plan2Run.ts
+  var truthy = (v) => v != null && v !== "" && v !== false && v !== 0 && !(Array.isArray(v) && v.length === 0);
+  var b64Bytes = (b) => Math.floor(b.length * 3 / 4) - (b.endsWith("==") ? 2 : b.endsWith("=") ? 1 : 0);
+  function sniffB64(b) {
     try {
-      p = payloadJson ? JSON.parse(payloadJson) : null;
+      const bin = atob(b.slice(0, 32).replace(/[^A-Za-z0-9+/]/g, "").slice(0, 24));
+      return sniffFile(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
     } catch {
-      p = null;
+      return null;
     }
-    if (!p || !Array.isArray(p.orderNumbers)) return { action: "fail", error: "bad payload" };
-    if (p.userId != null && String(p.userId) !== String(settingsUserId ?? "")) {
-      return { action: "fail", error: `orders belong to user ${String(p.userId)}, this extension is user ${String(settingsUserId ?? "unset")}` };
+  }
+  async function runPlan2(name2, plan, version, driver, rawInputs, opts = {}) {
+    const lim = effectiveLimits2(plan);
+    const deny = denySource(plan.deny);
+    const vars = { ...rawInputs };
+    const origin = {};
+    const inputNames = new Set(Object.keys(plan.inputs));
+    const files = {};
+    const trace = [];
+    const start = driver.now();
+    let tab = null;
+    let tabs2 = 0;
+    let executed = 0;
+    let posted = 0;
+    let failure = null;
+    let diag;
+    const fail = (step3, code3, detail = "") => ({ fail: code3, detail, step: step3 });
+    const elseCode = (s, dflt) => typeof s.else === "string" ? s.else : dflt;
+    const need = () => {
+      if (tab == null) throw new Error("no tab");
+      return tab;
+    };
+    function resolve(s) {
+      const origins = [];
+      const touch = (ref) => {
+        const o = origin[ref.split(".")[0]];
+        if (o) origins.push(...o);
+      };
+      const whole = wholeRef(s);
+      if (whole) {
+        const v = lookupPath(vars, whole);
+        touch(whole);
+        return v === void 0 ? null : { value: v, origins };
+      }
+      let bad3 = false;
+      const out = s.replace(/\{([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\}/g, (_m, ref) => {
+        const v = lookupPath(vars, ref);
+        touch(ref);
+        if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") return String(v);
+        bad3 = true;
+        return "";
+      });
+      return bad3 ? null : { value: out, origins };
     }
-    const orders = [...new Set(p.orderNumbers.map((o) => String(o).trim()).filter((o) => AMAZON_ORDER2.test(o)))];
-    if (!orders.length) return { action: "fail", error: "no Amazon order numbers" };
-    return { action: "run", orders };
+    const text = (s) => {
+      const r = resolve(s);
+      return r && typeof r.value === "string" ? r.value : r && (typeof r.value === "number" || typeof r.value === "boolean") ? String(r.value) : null;
+    };
+    function urlFor(s, extraHosts) {
+      const r = resolve(s);
+      if (!r || typeof r.value !== "string") return null;
+      const hosts = extraHosts ?? plan.hosts;
+      if (!urlOnHosts(r.value, hosts, opts.trackerHost)) return null;
+      const host = new URL(r.value).hostname.toLowerCase();
+      if (r.origins.some((o) => !sameSite(o, host))) return null;
+      return { url: r.value, host };
+    }
+    async function evalCond(c, allFrames = false) {
+      if (c.any) {
+        for (const x of c.any) if (await evalCond(x, allFrames)) return true;
+        return false;
+      }
+      if (c.all) {
+        for (const x of c.all) if (!await evalCond(x, allFrames)) return false;
+        return true;
+      }
+      if (c.not) return !await evalCond(c.not, allFrames);
+      if (c.var !== void 0) return truthy(lookupPath(vars, c.var));
+      return driver.probe(need(), c, allFrames);
+    }
+    async function fileFrom(step3, b64, maxBytes) {
+      if (!b64) return "missing";
+      if (b64Bytes(b64) > maxBytes) return "bad";
+      const sn = sniffB64(b64);
+      const formats2 = step3.formats ?? ["png", "jpg", "gif", "webp", "pdf"];
+      if (!sn || !formats2.includes(sn.format)) return "bad";
+      return { mime: sn.mime, b64, format: sn.format };
+    }
+    async function exec(step3) {
+      if (++executed > lim.steps) return fail(step3, "too-many-steps");
+      if (driver.now() - start > lim.runMs) return fail(step3, "run-timeout");
+      if (driver.tabCount && driver.tabCount() > lim.tabs) return fail(step3, "too-many-tabs");
+      trace.push(step3.id);
+      const optional = step3.optional === true;
+      const miss = (dflt, detail) => optional ? "next" : fail(step3, elseCode(step3, dflt), detail);
+      switch (step3.do) {
+        case "open": {
+          if ((driver.tabCount ? driver.tabCount() : tabs2) >= lim.tabs) return fail(step3, "too-many-tabs");
+          const u = urlFor(step3.url);
+          if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host");
+          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
+          tab = await driver.open(u.url);
+          tabs2++;
+          return "next";
+        }
+        case "navigate": {
+          const u = urlFor(step3.url);
+          if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host");
+          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
+          await driver.navigate(need(), u.url);
+          return "next";
+        }
+        case "wait": {
+          const timeout = step3.timeoutMs ?? 4e4;
+          const poll = step3.pollMs ?? 1500;
+          const until = driver.now() + timeout;
+          while (true) {
+            await driver.sleep(poll);
+            try {
+              if (await evalCond(step3.until)) return "next";
+            } catch {
+            }
+            if (driver.now() >= until) return fail(step3, elseCode(step3, "wait-timeout"));
+          }
+        }
+        case "click": {
+          if (step3.delayMs) await driver.sleep(step3.delayMs);
+          const r = await driver.click(need(), { selector: step3.selector, clickable: step3.clickable, orText: step3.orText, allFrames: step3.allFrames }, deny);
+          if (r === "ok") return "next";
+          if (r === "denied") return fail(step3, "click-denied", "the control is on the deny list");
+          return miss("click-not-found", "no matching control");
+        }
+        case "fill": {
+          const v = text(step3.value);
+          if (v == null) return fail(step3, "bad-value", "value did not resolve");
+          const r = await driver.fill(need(), step3.selector, v, step3.submit === true, deny);
+          if (r === "ok") return "next";
+          if (r === "denied") return fail(step3, "fill-denied", "password and payment fields are never filled");
+          return fail(step3, elseCode(step3, "field-not-found"), "no matching field");
+        }
+        case "select": {
+          const v = text(step3.value);
+          if (v == null) return fail(step3, "bad-value", "value did not resolve");
+          return await driver.select(need(), step3.selector, v) ? "next" : fail(step3, elseCode(step3, "option-not-found"), "no matching option");
+        }
+        case "key":
+          return await driver.key(need(), step3.key, step3.selector) ? "next" : fail(step3, elseCode(step3, "field-not-found"), "no element for the key");
+        case "scroll":
+          await driver.scroll(need(), step3.to);
+          return "next";
+        case "read": {
+          const spec = { fields: step3.fields, list: step3.list, url: step3.url };
+          const got = await driver.read(need(), spec, step3.allFrames === true);
+          const value = got ?? (step3.list ? [] : null);
+          const empty = value == null || Array.isArray(value) && !value.length || typeof value === "object" && !Array.isArray(value) && Object.values(value).every((x) => x == null);
+          if (empty && step3.required === true) return fail(step3, elseCode(step3, "read-empty"), "nothing matched");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          vars[step3.into] = value;
+          origin[step3.into] = [await driver.host(need())];
+          return "next";
+        }
+        case "image": {
+          const hosts = step3.hosts?.map((h) => h.toLowerCase()) ?? plan.hosts;
+          const max = Math.min(step3.maxBytes ?? DEFAULT_IMAGE_BYTES, PLAN2_CAPS.fileBytes);
+          const found = await driver.findImage(need(), { selector: step3.selector, alt: step3.alt, altRx: step3.altRx, srcRx: step3.srcRx });
+          if (!found) return miss("image-not-found", "no matching image");
+          let b64;
+          if ("b64" in found) b64 = found.b64;
+          else {
+            if (!urlOnHosts(found.url, hosts, opts.trackerHost)) return miss("image-host", "image is not on an allowed host");
+            const ih = new URL(found.url).hostname.toLowerCase();
+            b64 = await driver.fetchBytes(need(), found.url, sameSite(ih, await driver.host(need())), max, hosts);
+          }
+          const f = await fileFrom(step3, b64, max);
+          if (f === "missing") return miss("image-not-found", "image could not be fetched");
+          if (f === "bad") return miss("image-invalid", "image failed the type or size check");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          files[step3.into] = f;
+          vars[step3.into] = { file: step3.into, format: f.format, bytes: b64Bytes(f.b64) };
+          return "next";
+        }
+        case "pdf": {
+          const max = Math.min(step3.maxBytes ?? PLAN2_CAPS.fileBytes, PLAN2_CAPS.fileBytes);
+          const b64 = await driver.pdf(need());
+          const f = await fileFrom({ ...step3, formats: ["pdf"] }, b64, max);
+          if (typeof f === "string") return miss(f === "bad" ? "pdf-invalid" : "pdf-unavailable", "the page could not be printed to a valid PDF");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          files[step3.into] = f;
+          vars[step3.into] = { file: step3.into, format: "pdf", bytes: b64Bytes(f.b64) };
+          return "next";
+        }
+        case "download": {
+          const max = Math.min(step3.maxBytes ?? PLAN2_CAPS.fileBytes, PLAN2_CAPS.fileBytes);
+          const hosts = step3.hosts?.map((h) => h.toLowerCase()) ?? plan.hosts;
+          const r = await driver.captureDownload(need(), { selector: step3.selector, clickable: step3.clickable, orText: step3.orText }, deny, step3.timeoutMs ?? 2e4);
+          if (r === "denied") return fail(step3, "click-denied", "the control is on the deny list");
+          if (r === "none") return miss("click-not-found", "no matching control");
+          if (r === "nodownload") return miss("download-not-started", "the page started no download");
+          if (!urlOnHosts(r.url, hosts, opts.trackerHost)) return miss("download-host", "download is not on an allowed host");
+          const dh = new URL(r.url).hostname.toLowerCase();
+          const b64 = await driver.fetchBytes(need(), r.url, sameSite(dh, await driver.host(need())), max, hosts);
+          const f = await fileFrom(step3, b64, max);
+          if (f === "missing") return miss("download-failed", "the file could not be fetched");
+          if (f === "bad") return miss("download-invalid", "the file failed the type or size check");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          files[step3.into] = f;
+          vars[step3.into] = { file: step3.into, format: f.format, bytes: b64Bytes(f.b64) };
+          return "next";
+        }
+        case "fetch": {
+          const u = urlFor(step3.url);
+          if (!u) return fail(step3, "url-not-allowed", "url is not on a plan host, or carries a value from another site");
+          let body;
+          if (step3.body !== void 0) {
+            const subst = (v) => {
+              if (typeof v === "string") {
+                const r = resolve(v);
+                if (!r) throw new Error("unresolved");
+                if (r.origins.some((o) => !sameSite(o, u.host))) throw new Error("taint");
+                return r.value;
+              }
+              if (Array.isArray(v)) return v.map(subst);
+              if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, subst(x)]));
+              return v;
+            };
+            try {
+              body = JSON.stringify(subst(step3.body));
+            } catch (e) {
+              return fail(step3, e.message === "taint" ? "taint" : "bad-value", "body did not resolve or carried a value from another site");
+            }
+          }
+          const method = step3.method === "POST" ? "POST" : "GET";
+          const headers = { ...body ? { "Content-Type": "application/json" } : {}, ...step3.headers ?? {} };
+          if (urlDenied(u.url, plan.deny)) return fail(step3, "url-denied", "the url is on the deny list");
+          if (body !== void 0 && (body.length > PLAN2_CAPS.fetchBody || textDenied(body, plan.deny))) return fail(step3, "body-denied", "the body is too big or on the deny list");
+          const res = await driver.fetchData(tab, u.url, method, headers, body, PLAN2_CAPS.fetchBytes, plan.hosts);
+          if (!res) return fail(step3, elseCode(step3, "fetch-failed"), "request failed");
+          if (res.status < 200 || res.status >= 300) return fail(step3, elseCode(step3, "fetch-failed"), `status ${res.status}`);
+          if (res.tooBig || res.text.length > PLAN2_CAPS.fetchBytes) return fail(step3, "fetch-too-big");
+          let out = res.text;
+          if (step3.as !== "text") {
+            let parsed;
+            try {
+              parsed = JSON.parse(res.text);
+            } catch {
+              return fail(step3, elseCode(step3, "fetch-not-json"), "response is not JSON");
+            }
+            out = parsed;
+            if (step3.pick) {
+              const picked = {};
+              for (const [k, p] of Object.entries(step3.pick)) picked[k] = lookupPath({ r: parsed }, `r.${p}`) ?? null;
+              out = picked;
+            }
+          }
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          vars[step3.into] = out;
+          origin[step3.into] = [u.host];
+          return "next";
+        }
+        case "set": {
+          const v = step3.value;
+          if (typeof v === "string") {
+            const r = resolve(v);
+            if (!r) return fail(step3, "bad-value", "value did not resolve");
+            if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+            vars[step3.into] = r.value;
+            if (r.origins.length) origin[step3.into] = [...new Set(r.origins)];
+            else delete origin[step3.into];
+          } else {
+            if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+            vars[step3.into] = v;
+            delete origin[step3.into];
+          }
+          return "next";
+        }
+        case "if": {
+          const hit = await evalCond(step3.when);
+          return runBlock(hit ? step3.then : step3.else ?? []);
+        }
+        case "each": {
+          const src = lookupPath(vars, step3.in);
+          const list2 = Array.isArray(src) ? src.slice(0, Math.min(step3.max, PLAN2_CAPS.each)) : [];
+          const o = origin[step3.in.split(".")[0]];
+          if (inputNames.has(step3.as)) return fail(step3, "name-clash", "a step may not write an input name");
+          for (const item of list2) {
+            vars[step3.as] = item;
+            if (o) origin[step3.as] = o;
+            else delete origin[step3.as];
+            const f = await runBlock(step3.steps);
+            if (f === "break") break;
+            if (f !== "next") return f;
+          }
+          return "next";
+        }
+        case "break":
+          return "break";
+        case "stop":
+          return "stop";
+        case "post": {
+          const to = step3.to;
+          const path = PLAN2_ENDPOINTS[to];
+          let data = {};
+          if (step3.data !== void 0) {
+            const subst = (v) => {
+              if (typeof v === "string") {
+                const r = resolve(v);
+                if (!r) throw new Error("unresolved");
+                return r.value;
+              }
+              if (Array.isArray(v)) return v.map(subst);
+              if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, subst(x)]));
+              return v;
+            };
+            try {
+              data = subst(step3.data);
+            } catch {
+              return fail(step3, "bad-value", "data did not resolve");
+            }
+            if (JSON.stringify(data).length > PLAN2_CAPS.postData) return fail(step3, "post-too-big", "data is too big");
+          }
+          let body = data;
+          if (to === "result") {
+            const out = [];
+            let total = 0;
+            for (const f of step3.files ?? []) {
+              const file = files[f.from];
+              if (!file) continue;
+              total += file.b64.length;
+              out.push({ role: f.role, mime: file.mime, b64: file.b64 });
+            }
+            if (total > PLAN2_CAPS.postBytes) return fail(step3, "post-too-big");
+            body = { commandId: opts.commandId ?? null, plan: name2, planVersion: version, data, files: out };
+          }
+          const ok = await driver.post(path, body).catch(() => false);
+          if (!ok) return fail(step3, elseCode(step3, "post-failed"), "the tracker did not accept the result");
+          posted++;
+          return "next";
+        }
+        case "fail":
+          return fail(step3, step3.code, "the plan ended with a failure");
+      }
+      return fail(step3, "unknown-step");
+    }
+    async function runBlock(steps) {
+      for (const s of steps) {
+        let f;
+        try {
+          f = await exec(s);
+        } catch {
+          f = fail(s, "plan-error", "the step threw");
+        }
+        if (f !== "next") return f;
+      }
+      return "next";
+    }
+    const flow = await runBlock(plan.steps);
+    if (typeof flow === "object") {
+      failure = { plan: name2, planVersion: version, stepId: flow.step.id, stepType: String(flow.step.do), code: flow.fail, detail: flow.detail };
+      if (tab != null && driver.diag) {
+        try {
+          diag = await driver.diag(tab);
+        } catch {
+        }
+      }
+    }
+    await driver.closeAll().catch(() => {
+    });
+    const result = { runner: "plan2", plan: name2, planVersion: version, interpreter: INTERPRETER_VERSION, steps: executed, trace: trace.slice(-200), posted, ...failure ? { failure } : {}, ...diag !== void 0 ? { diag } : {} };
+    return { status: failure ? "failed" : "done", result };
+  }
+
+  // src/lib/plan2Page.ts
+  function p2Probe(cond3, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return false;
+    const rx3 = (src) => {
+      try {
+        return new RegExp(src, "i");
+      } catch {
+        return null;
+      }
+    };
+    const qa = (sel) => {
+      try {
+        return Array.from(document.querySelectorAll(sel));
+      } catch {
+        return [];
+      }
+    };
+    if (cond3.exists !== void 0) return qa(cond3.exists).length > 0;
+    if (cond3.count) {
+      const n = qa(cond3.count.selector).length;
+      return (cond3.count.min == null || n >= cond3.count.min) && (cond3.count.max == null || n <= cond3.count.max);
+    }
+    if (cond3.text !== void 0) {
+      const re = rx3(cond3.text);
+      return !!re && re.test((document.body?.innerText ?? "").slice(0, 1e5));
+    }
+    if (cond3.url !== void 0) {
+      const re = rx3(cond3.url);
+      return !!re && re.test(location.href);
+    }
+    if (cond3.clickable !== void 0) {
+      const want = cond3.clickable.toLowerCase();
+      return qa('button, a, [role="button"], input[type="button"], input[type="submit"], summary').some((e) => (e.value || e.textContent || "").trim().toLowerCase().includes(want));
+    }
+    return false;
+  }
+  function p2Click(spec, deny, click, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return { status: "none" };
+    const rx3 = (src) => {
+      try {
+        return src ? new RegExp(src, "i") : null;
+      } catch {
+        return null;
+      }
+    };
+    const qa = (sel) => {
+      try {
+        return sel ? Array.from(document.querySelectorAll(sel)) : [];
+      } catch {
+        return [];
+      }
+    };
+    const label = (e) => (e.value || e.textContent || "").trim();
+    const nameOf = (e) => {
+      const parts2 = [];
+      let n = 0;
+      const add = (t) => {
+        if (t) {
+          parts2.push(t);
+          n += t.length;
+        }
+      };
+      const walk = (x2, depth) => {
+        if (depth > 25 || n > 4e3) return;
+        if (x2.nodeType === 3) {
+          add(x2.textContent);
+          return;
+        }
+        if (x2.nodeType !== 1) return;
+        const el2 = x2;
+        for (const a of ["aria-label", "title", "alt", "value"]) add(el2.getAttribute(a));
+        const iv = el2.value;
+        if (typeof iv === "string") add(iv);
+        const sr = el2.shadowRoot;
+        if (sr) for (const c of Array.from(sr.childNodes)) walk(c, depth + 1);
+        for (const c of Array.from(el2.childNodes)) walk(c, depth + 1);
+      };
+      walk(e, 0);
+      for (const id of (e.getAttribute("aria-labelledby") ?? "").split(/\s+/)) {
+        const t = id ? document.getElementById(id) : null;
+        if (t) walk(t, 0);
+      }
+      return parts2.join(" ").replace(/\s+/g, " ").trim();
+    };
+    const CLICKABLE = 'button, a[href], [role="button"], input[type="button"], input[type="submit"], input[type="image"], input[type="reset"], summary, [onclick]';
+    const denyRe = rx3(deny);
+    const all = qa('button, a, [role="button"], input[type="button"], input[type="submit"], summary');
+    let el = qa(spec.selector)[0] ?? null;
+    if (!el && spec.clickable) {
+      const want = spec.clickable.toLowerCase();
+      el = all.find((e) => label(e).toLowerCase().includes(want)) ?? null;
+    }
+    if (!el && spec.orText) {
+      const re = rx3(spec.orText);
+      if (re) el = all.find((e) => re.test(label(e))) ?? null;
+    }
+    if (!el || el.disabled) return { status: "none" };
+    if (!denyRe) return { status: "denied" };
+    const bad3 = (e) => {
+      if (!e) return false;
+      const t = nameOf(e);
+      return !t || denyRe.test(t);
+    };
+    if (bad3(el) || bad3(el.closest(CLICKABLE))) return { status: "denied" };
+    if (click) {
+      el.click();
+      return { status: "ok" };
+    }
+    el.scrollIntoView({ block: "center", inline: "center" });
+    const r = el.getBoundingClientRect();
+    const x = Math.round(r.left + r.width / 2);
+    const y = Math.round(r.top + r.height / 2);
+    if (typeof document.elementFromPoint === "function") {
+      let hit = document.elementFromPoint(x, y);
+      for (let i = 0; hit && i < 10; i++) {
+        const sr = hit.shadowRoot;
+        const inner = sr && typeof sr.elementFromPoint === "function" ? sr.elementFromPoint(x, y) : null;
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      if (!hit) return { status: "none" };
+      const hitClick = hit.closest(CLICKABLE);
+      if (bad3(hit) || bad3(hitClick)) return { status: "denied" };
+      const inside = (outer, inner) => {
+        let n = inner;
+        for (let i = 0; n && i < 200; i++) {
+          if (n === outer) return true;
+          n = n.parentNode ?? n.host ?? null;
+        }
+        return false;
+      };
+      if (!inside(el, hit) && !(hitClick && inside(el, hitClick))) return { status: "none" };
+    }
+    return { status: "ok", x, y };
+  }
+  function p2Fill(selector, value, submit, deny, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return "none";
+    let input2 = null;
+    try {
+      input2 = document.querySelector(selector);
+    } catch {
+      input2 = null;
+    }
+    if (!input2) return "none";
+    const type = (input2.getAttribute("type") ?? "").toLowerCase();
+    const ac = (input2.getAttribute("autocomplete") ?? "").toLowerCase();
+    const nm = `${input2.getAttribute("name") ?? ""} ${input2.id ?? ""}`.toLowerCase();
+    if (type === "password" || /(^|\s)cc-/.test(ac) || /(card.?n(um|o)|cc.?num|cvv|cvc|cvn|security.?code|verification.?(num|code)|credit.?card|card.?(ver|code|exp|holder))/.test(nm)) return "denied";
+    let denyRe = null;
+    try {
+      denyRe = new RegExp(deny, "i");
+    } catch {
+      denyRe = null;
+    }
+    const form = input2.closest("form");
+    const nameOf = (e) => {
+      const parts2 = [];
+      let n = 0;
+      const add = (t) => {
+        if (t) {
+          parts2.push(t);
+          n += t.length;
+        }
+      };
+      const walk = (x, depth) => {
+        if (depth > 25 || n > 4e3) return;
+        if (x.nodeType === 3) {
+          add(x.textContent);
+          return;
+        }
+        if (x.nodeType !== 1) return;
+        const el = x;
+        for (const a of ["aria-label", "title", "alt", "value"]) add(el.getAttribute(a));
+        const iv = el.value;
+        if (typeof iv === "string") add(iv);
+        const sr = el.shadowRoot;
+        if (sr) for (const c of Array.from(sr.childNodes)) walk(c, depth + 1);
+        for (const c of Array.from(el.childNodes)) walk(c, depth + 1);
+      };
+      walk(e, 0);
+      for (const id of (e.getAttribute("aria-labelledby") ?? "").split(/\s+/)) {
+        const t = id ? document.getElementById(id) : null;
+        if (t) walk(t, 0);
+      }
+      return parts2.join(" ").replace(/\s+/g, " ").trim();
+    };
+    if (submit && form) {
+      if (!denyRe) return "denied";
+      const subs = Array.from(form.querySelectorAll('button, input[type="submit"], input[type="image"]')).filter((b) => b.tagName === "INPUT" || ["", "submit"].includes((b.getAttribute("type") ?? "").toLowerCase()));
+      for (const b of subs) {
+        const t = nameOf(b);
+        if (!t || denyRe.test(t)) return "denied";
+      }
+      if (!subs.length) {
+        let action = form.getAttribute("action") ?? "";
+        try {
+          action = decodeURIComponent(action);
+        } catch {
+        }
+        const t = `${nameOf(form)} ${form.id ?? ""} ${form.getAttribute("name") ?? ""} ${action}`.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_/.=&?:+%]+/g, " ");
+        if (denyRe.test(t)) return "denied";
+      }
+    }
+    const proto = input2.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    input2.focus();
+    if (setter) setter.call(input2, value);
+    else input2.value = value;
+    for (const t of ["input", "keyup", "change"]) input2.dispatchEvent(new Event(t, { bubbles: true }));
+    input2.blur();
+    if (!submit) return "ok";
+    const btn = form?.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+    if (btn) btn.click();
+    else form?.requestSubmit();
+    return "ok";
+  }
+  function p2Select(selector, value, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return false;
+    let el = null;
+    try {
+      el = document.querySelector(selector);
+    } catch {
+      el = null;
+    }
+    if (!el || el.tagName !== "SELECT") return false;
+    const want = value.trim().toLowerCase();
+    const opt = Array.from(el.options).find((o) => o.value.toLowerCase() === want || (o.textContent ?? "").trim().toLowerCase() === want);
+    if (!opt) return false;
+    for (const o of Array.from(el.options)) o.selected = o === opt;
+    try {
+      el.value = opt.value;
+    } catch {
+    }
+    for (const t of ["input", "change"]) el.dispatchEvent(new Event(t, { bubbles: true }));
+    return true;
+  }
+  function p2Key(key, selector, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return false;
+    let el = null;
+    try {
+      el = selector ? document.querySelector(selector) : document.activeElement ?? document.body;
+    } catch {
+      el = null;
+    }
+    if (!el) return false;
+    const k = key === "Space" ? " " : key;
+    for (const type of ["keydown", "keypress", "keyup"]) el.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true }));
+    return true;
+  }
+  function p2Scroll(to, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return false;
+    if (to === "top") {
+      window.scrollTo(0, 0);
+      return true;
+    }
+    if (to === "bottom") {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      return true;
+    }
+    let el = null;
+    try {
+      el = document.querySelector(to);
+    } catch {
+      el = null;
+    }
+    if (!el) return false;
+    el.scrollIntoView({ block: "center" });
+    return true;
+  }
+  function p2Read(spec, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return null;
+    const qa = (root, sel) => {
+      try {
+        return Array.from(root.querySelectorAll(sel));
+      } catch {
+        return [];
+      }
+    };
+    if (spec.url) return location.href;
+    const pageText2 = (document.body?.innerText ?? "").slice(0, 1e5);
+    const secret = (e) => {
+      const t = (e.getAttribute("type") ?? "").toLowerCase();
+      const ac = (e.getAttribute("autocomplete") ?? "").toLowerCase();
+      const nm = `${e.getAttribute("name") ?? ""} ${e.id ?? ""}`.toLowerCase();
+      return t === "password" || /(^|\s)cc-/.test(ac) || /(card.?n(um|o)|cc.?num|cvv|cvc|cvn|security.?code|verification.?(num|code)|credit.?card|card.?(ver|code|exp|holder))/.test(nm);
+    };
+    const one = (f, root) => {
+      let base;
+      if (f.selector !== void 0) {
+        const el = qa(root ?? document, f.selector)[0] ?? (root && root.matches?.(f.selector) ? root : void 0);
+        if (!el) return null;
+        const a = f.attr ?? "text";
+        if (a === "text") base = (el.innerText ?? el.textContent ?? "").trim();
+        else if (a === "href" || a === "src") base = (el[a] || el.getAttribute(a)) ?? null;
+        else if (a === "value") base = secret(el) ? null : el.value ?? el.getAttribute("value");
+        else base = el.getAttribute(a);
+      } else if (root) {
+        const a = f.attr;
+        if (a === "value" && secret(root)) return null;
+        base = a && a !== "text" ? a === "href" || a === "src" ? root[a] || root.getAttribute(a) : root.getAttribute(a) : (root.innerText ?? root.textContent ?? "").trim();
+      } else base = pageText2;
+      if (base == null) return null;
+      if (f.regex !== void 0) {
+        let re = null;
+        try {
+          re = new RegExp(f.regex, "i");
+        } catch {
+          re = null;
+        }
+        const m = re ? re.exec(base) : null;
+        base = m ? m[f.group ?? (m.length > 1 ? 1 : 0)] ?? null : null;
+        if (base == null) return null;
+      }
+      base = base.trim().slice(0, 1e5);
+      return base || null;
+    };
+    const fieldsOf = (fields, root) => {
+      const out = {};
+      for (const [k, f] of Object.entries(fields)) out[k] = one(f, root);
+      return out;
+    };
+    if (spec.list) {
+      return qa(document, spec.list.selector).slice(0, spec.list.max).map((row) => fieldsOf(spec.list.fields, row));
+    }
+    return fieldsOf(spec.fields ?? {}, null);
+  }
+  function p2FindImage(spec, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return null;
+    const rx3 = (src2) => {
+      try {
+        return src2 ? new RegExp(src2, "i") : null;
+      } catch {
+        return null;
+      }
+    };
+    let imgs = [];
+    try {
+      imgs = spec.selector ? Array.from(document.querySelectorAll(spec.selector)) : Array.from(document.querySelectorAll("img"));
+    } catch {
+      imgs = [];
+    }
+    const altRe = rx3(spec.altRx);
+    const srcRe = rx3(spec.srcRx);
+    const el = imgs.find((i) => {
+      if (i.tagName !== "IMG") return false;
+      const alt = (i.getAttribute("alt") ?? "").trim();
+      if (spec.alt !== void 0 && alt.toLowerCase() !== spec.alt.toLowerCase()) return false;
+      if (altRe && !altRe.test(alt)) return false;
+      const src2 = i.currentSrc || i.src || i.getAttribute("src") || "";
+      if (!src2) return false;
+      return !srcRe || srcRe.test(src2);
+    });
+    if (!el) return null;
+    const src = el.currentSrc || el.src || el.getAttribute("src") || "";
+    const m = /^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/.exec(src);
+    if (m) return { b64: m[1] };
+    return /^https:\/\//.test(src) ? { url: src } : null;
+  }
+
+  // src/lib/plan2Net.ts
+  async function readCapped(r, maxBytes) {
+    const declared = Number(r.headers.get("content-length") ?? 0);
+    if (declared > maxBytes) {
+      try {
+        await r.body?.cancel();
+      } catch {
+      }
+      return { bytes: new Uint8Array(0), tooBig: true };
+    }
+    if (!r.body) {
+      const all = new Uint8Array(await r.arrayBuffer());
+      return all.length > maxBytes ? { bytes: all.subarray(0, maxBytes + 1), tooBig: true } : { bytes: all, tooBig: false };
+    }
+    const reader = r.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      chunks.push(value);
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+        }
+        break;
+      }
+    }
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const c of chunks) {
+      out.set(c, at);
+      at += c.byteLength;
+    }
+    return total > maxBytes ? { bytes: out.subarray(0, maxBytes + 1), tooBig: true } : { bytes: out, tooBig: false };
+  }
+  function toB64(b) {
+    let s = "";
+    for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
+    return btoa(s);
+  }
+  async function fetchBytesChecked(f, url, credentials, maxBytes, hosts, trackerHost) {
+    try {
+      const r = await f(url, { credentials: credentials ? "include" : "omit", redirect: "follow" });
+      if (!r.ok) return null;
+      if (!urlOnHosts(r.url || url, hosts, trackerHost)) {
+        try {
+          await r.body?.cancel();
+        } catch {
+        }
+        return null;
+      }
+      const got = await readCapped(r, maxBytes);
+      return got.tooBig ? null : toB64(got.bytes);
+    } catch {
+      return null;
+    }
+  }
+  async function fetchDataChecked(f, url, method, headers, body, maxBytes, hosts, trackerHost) {
+    try {
+      const r = await f(url, { method, headers, body, credentials: "include", redirect: method === "POST" ? "manual" : "follow" });
+      if (r.type === "opaqueredirect" || method === "POST" && r.status >= 300 && r.status < 400) {
+        try {
+          await r.body?.cancel();
+        } catch {
+        }
+        return null;
+      }
+      if (!urlOnHosts(r.url || url, hosts, trackerHost)) {
+        try {
+          await r.body?.cancel();
+        } catch {
+        }
+        return null;
+      }
+      const got = await readCapped(r, maxBytes);
+      return { status: r.status, text: new TextDecoder().decode(got.bytes), ...got.tooBig ? { tooBig: true } : {} };
+    } catch {
+      return null;
+    }
+  }
+  function downloadMatches(d, hosts, trackerHost, sinceMs) {
+    const url = d.finalUrl || d.url || "";
+    if (!urlOnHosts(url, hosts, trackerHost)) return false;
+    const t = d.startTime ? Date.parse(d.startTime) : NaN;
+    return Number.isNaN(t) ? true : t >= sinceMs - 2e3;
   }
 
   // src/lib/returnLabel.ts
@@ -3529,13 +5388,13 @@
   function findReturnTracking(text) {
     return UPS.exec(text)?.[0];
   }
-  function buildReturnLabelBody(plan, parts, returnTracking) {
+  function buildReturnLabelBody(plan, parts2, returnTracking) {
     return {
       orderId: plan.orderId,
       store: "amazon",
       rmaId: plan.rmaId,
       ...returnTracking ? { returnTracking } : {},
-      parts: parts.slice(0, MAX_PARTS).map((p) => ({ role: p.role, data: p.data }))
+      parts: parts2.slice(0, MAX_PARTS).map((p) => ({ role: p.role, data: p.data }))
     };
   }
   function parseReturnLabelAnswer(status, body) {
@@ -3576,10 +5435,196 @@
     }
   }
 
+  // src/background/plan2Driver.ts
+  var KEEPALIVE_MS5 = 2e4;
+  function chromeDriver2(base, headers, doFetch = fetch, hosts = [], trackerHost = "") {
+    const keep = setInterval(() => {
+      chrome.runtime.getPlatformInfo().catch(() => {
+      });
+    }, KEEPALIVE_MS5);
+    const opened = /* @__PURE__ */ new Set();
+    const onTab = (t) => {
+      if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) opened.add(t.id);
+    };
+    try {
+      chrome.tabs.onCreated?.addListener(onTab);
+    } catch {
+    }
+    const net = fetch;
+    const run = async (tabId, func, args, allFrames = false) => {
+      const res = await chrome.scripting.executeScript({ target: { tabId, ...allFrames ? { allFrames: true } : {} }, func, args: [...args, hosts] });
+      return res.map((r) => r.result).filter((r) => r != null);
+    };
+    const one = async (tabId, func, args) => (await run(tabId, func, args))[0] ?? null;
+    return {
+      async open(url) {
+        const tab = await chrome.tabs.create({ url, active: false });
+        if (tab.id == null) throw new Error("no tab id");
+        opened.add(tab.id);
+        return tab.id;
+      },
+      async navigate(tab, url) {
+        await chrome.tabs.update(tab, { url });
+      },
+      async host(tab) {
+        try {
+          return new URL((await chrome.tabs.get(tab)).url ?? "").hostname.toLowerCase();
+        } catch {
+          return "";
+        }
+      },
+      tabCount: () => opened.size,
+      async probe(tab, cond3, allFrames) {
+        return (await run(tab, p2Probe, [cond3], allFrames)).some(Boolean);
+      },
+      async click(tab, spec, deny) {
+        const loc = await run(tab, p2Click, [spec, deny, false], spec.allFrames === true);
+        const hit = loc.find((r) => r.status === "ok");
+        if (!hit) return loc.some((r) => r.status === "denied") ? "denied" : "none";
+        if (!spec.allFrames && hit.x != null && hit.y != null && await realClickAt(tab, hit.x, hit.y)) return "ok";
+        const again = await run(tab, p2Click, [spec, deny, true], spec.allFrames === true);
+        return again.some((r) => r.status === "ok") ? "ok" : "none";
+      },
+      async fill(tab, selector, value, submit, deny) {
+        return await one(tab, p2Fill, [selector, value, submit, deny]) ?? "none";
+      },
+      async select(tab, selector, value) {
+        return !!await one(tab, p2Select, [selector, value]);
+      },
+      async key(tab, key, selector) {
+        return !!await one(tab, p2Key, [key, selector ?? null]);
+      },
+      async scroll(tab, to) {
+        return !!await one(tab, p2Scroll, [to]);
+      },
+      async read(tab, spec, allFrames) {
+        const rs = await run(tab, p2Read, [spec], allFrames);
+        return rs.length ? mergeReads(spec, rs) : null;
+      },
+      findImage: (tab, spec) => one(tab, p2FindImage, [spec]),
+      fetchBytes: (_tab, url, credentials, maxBytes, allowed) => fetchBytesChecked(net, url, credentials, maxBytes, allowed, trackerHost),
+      pdf: (tab) => printPagePdf(tab),
+      async captureDownload(tab, spec, deny, timeoutMs) {
+        if (!chrome.downloads?.onCreated) return "nodownload";
+        let item = null;
+        const since = Date.now();
+        const onCreated = (d) => {
+          if (!item && downloadMatches(d, hosts, trackerHost, since)) item = d;
+        };
+        chrome.downloads.onCreated.addListener(onCreated);
+        try {
+          const loc = await run(tab, p2Click, [spec, deny, false]);
+          const hit = loc[0];
+          if (!hit || hit.status === "none") return "none";
+          if (hit.status === "denied") return "denied";
+          if (!(hit.x != null && hit.y != null && await realClickAt(tab, hit.x, hit.y))) await run(tab, p2Click, [spec, deny, true]);
+          const until = Date.now() + timeoutMs;
+          while (!item && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+          const got = item;
+          if (!got) return "nodownload";
+          await chrome.downloads.cancel(got.id).catch(() => {
+          });
+          await chrome.downloads.erase({ id: got.id }).catch(() => {
+          });
+          return { url: got.finalUrl || got.url };
+        } finally {
+          chrome.downloads.onCreated.removeListener(onCreated);
+        }
+      },
+      fetchData: (_tab, url, method, hdrs, body, maxBytes, allowed) => fetchDataChecked(net, url, method, hdrs, body, maxBytes, allowed, trackerHost),
+      async post(path, body) {
+        const r = await doFetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+        return r.ok;
+      },
+      async closeAll() {
+        clearInterval(keep);
+        try {
+          chrome.tabs.onCreated?.removeListener(onTab);
+        } catch {
+        }
+        for (const id of opened) {
+          await detachRealClick(id);
+          await chrome.tabs.remove(id).catch(() => {
+          });
+        }
+        opened.clear();
+      },
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      now: () => Date.now()
+    };
+  }
+
+  // src/background/plan2Command.ts
+  var claimPlan2Run = claimPlanRun;
+  var releasePlan2Run = releasePlanRun;
+  async function lookupPlan(name2) {
+    const got = pickPlan(await selectPlans(), name2);
+    if (got.kind === "plan") return { kind: "plan", name: name2, plan: got.plan, version: got.version };
+    if (got.kind === "unavailable") return { kind: "unavailable", name: name2, reason: got.reason };
+    return { kind: "unknown", name: name2 };
+  }
+  async function mappedPlanFor(type, payload) {
+    const sel = await selectPlans();
+    const name2 = sel.file?.commands?.[type];
+    if (!name2) return null;
+    const found = await lookupPlan(name2);
+    if (found.kind !== "plan") return null;
+    let p = null;
+    try {
+      p = payload ? JSON.parse(payload) : null;
+    } catch {
+      return null;
+    }
+    return checkInputs(found.plan, p).ok ? name2 : null;
+  }
+  async function runPlanCommand(base, headers, name2, inputs, commandId, doFetch = fetch, claimed = false) {
+    const failed = (error) => ({ status: "failed", result: { error, plan: name2, interpreter: INTERPRETER_VERSION } });
+    if (!claimed && !claimPlanRun()) return failed("run-busy");
+    try {
+      if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(name2)) return failed("bad plan name");
+      const found = await lookupPlan(name2);
+      if (found.kind === "unknown") return failed("unknown plan");
+      if (found.kind === "unavailable") return failed(/^needs /.test(found.reason) ? `extension too old for plan ${name2}` : `plan ${name2} is unavailable: ${found.reason}`.slice(0, 200));
+      let trackerHost = "";
+      try {
+        trackerHost = new URL(base).hostname.toLowerCase();
+      } catch {
+      }
+      const chk = checkInputs(found.plan, inputs, trackerHost);
+      if (!chk.ok) return failed(chk.detail);
+      const rep = await runPlan2(name2, found.plan, found.version, chromeDriver2(base, headers, doFetch, found.plan.hosts, trackerHost), chk.values, { commandId, trackerHost });
+      const f = rep.result.failure;
+      return { status: rep.status, result: rep.status === "done" ? { ...rep.result } : { error: f ? `${f.code} at ${f.stepId}` : "failed", ...rep.result } };
+    } catch {
+      return failed("error");
+    } finally {
+      if (!claimed) releasePlanRun();
+    }
+  }
+
+  // src/lib/trackCommand.ts
+  var AMAZON_ORDER2 = /^\d{3}-\d{7}-\d{7}$/;
+  function trackCommandPlan(payloadJson, settingsUserId, runActive) {
+    if (runActive) return { action: "wait" };
+    let p = null;
+    try {
+      p = payloadJson ? JSON.parse(payloadJson) : null;
+    } catch {
+      p = null;
+    }
+    if (!p || !Array.isArray(p.orderNumbers)) return { action: "fail", error: "bad payload" };
+    if (p.userId != null && String(p.userId) !== String(settingsUserId ?? "")) {
+      return { action: "fail", error: `orders belong to user ${String(p.userId)}, this extension is user ${String(settingsUserId ?? "unset")}` };
+    }
+    const orders = [...new Set(p.orderNumbers.map((o) => String(o).trim()).filter((o) => AMAZON_ORDER2.test(o)))];
+    if (!orders.length) return { action: "fail", error: "no Amazon order numbers" };
+    return { action: "run", orders };
+  }
+
   // src/background/returnLabelRun.ts
   var POLL_MS2 = 1500;
   var WAIT_MS2 = 3e4;
-  var KEEPALIVE_MS5 = 2e4;
+  var KEEPALIVE_MS6 = 2e4;
   var sleep6 = (ms) => new Promise((r) => setTimeout(r, ms));
   var running3 = false;
   function returnLabelRunActive() {
@@ -3606,7 +5651,7 @@
     const keep = setInterval(() => {
       chrome.runtime.getPlatformInfo().catch(() => {
       });
-    }, KEEPALIVE_MS5);
+    }, KEEPALIVE_MS6);
     let tabId;
     try {
       const tab = await chrome.tabs.create({ url: plan.labelUrl, active: false });
@@ -3635,17 +5680,17 @@
         }
         return { status: "failed", error: signedOut ? "signed out of Amazon" : "label image not found" };
       }
-      const parts = [];
+      const parts2 = [];
       let pagePdf;
       if (format === "qr") {
         try {
-          parts.push({ role: "qr", data: toBase64(await fetchBytes("qr", found.qr)) });
+          parts2.push({ role: "qr", data: toBase64(await fetchBytes("qr", found.qr)) });
         } catch (e) {
           return { status: "failed", error: String(e instanceof Error ? e.message : "qr fetch failed").slice(0, 60) };
         }
         const pdf = await printPagePdf(tabId);
         pagePdf = pdf != null;
-        if (pdf) parts.push({ role: "page", data: pdf });
+        if (pdf) parts2.push({ role: "page", data: pdf });
       }
       for (const role of format === "qr" ? [] : ["label", "slip", "hazmat"]) {
         const src = found[role];
@@ -3654,14 +5699,14 @@
           continue;
         }
         try {
-          parts.push({ role, data: toBase64(await fetchBytes(role, src)) });
+          parts2.push({ role, data: toBase64(await fetchBytes(role, src)) });
         } catch (e) {
           if (role === "label") return { status: "failed", error: String(e instanceof Error ? e.message : "label fetch failed").slice(0, 60) };
           console.log("[return-label] skipped", role);
         }
       }
-      console.log("[return-label] parts", parts.map((p) => p.role).join(","));
-      const body = buildReturnLabelBody(plan, parts, findReturnTracking(text));
+      console.log("[return-label] parts", parts2.map((p) => p.role).join(","));
+      const body = buildReturnLabelBody(plan, parts2, findReturnTracking(text));
       const r = await fetch(`${base}/api/extension/return-label`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
       let answer = null;
       try {
@@ -3669,7 +5714,7 @@
       } catch {
       }
       const report = parseReturnLabelAnswer(r.status, answer);
-      return report.status === "done" ? { status: "done", result: { ...report.result, parts: parts.length, ...format === "qr" ? { format: "qr", pagePdf, ...pagePdf ? {} : { note: "page PDF skipped" } } : {} } } : report;
+      return report.status === "done" ? { status: "done", result: { ...report.result, parts: parts2.length, ...format === "qr" ? { format: "qr", pagePdf, ...pagePdf ? {} : { note: "page PDF skipped" } } : {} } } : report;
     } catch (e) {
       return { status: "failed", error: `error ${e instanceof Error && e.name ? e.name : typeof e}`.slice(0, 60) };
     } finally {
@@ -3724,9 +5769,9 @@
     const s = (shipTos ?? []).find((x) => x && !x.isShipToWarehouse && String(x.line1 ?? "").trim());
     if (!s) return "";
     const t = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
-    const name = [t(s.firstName), t(s.lastName)].filter(Boolean).join(" ");
+    const name2 = [t(s.firstName), t(s.lastName)].filter(Boolean).join(" ");
     const cityLine = [t(s.city) && `${t(s.city)},`, t(s.state), t(s.postalCode)].filter(Boolean).join(" ").replace(/,$/, "");
-    return [name, t(s.line1), t(s.line2), t(s.line3), cityLine].filter(Boolean).join(", ");
+    return [name2, t(s.line1), t(s.line2), t(s.line3), cityLine].filter(Boolean).join(", ");
   }
   function costcoMerchandiseSubtotal(o) {
     if (!o || o.merchandiseTotal == null || o.merchandiseTotal === "") return null;
@@ -3809,7 +5854,7 @@
     currentCommandId = null;
   }
   var RUN_TAB_KEY2 = "costcoRunTab";
-  var KEEPALIVE_MS6 = 2e4;
+  var KEEPALIVE_MS7 = 2e4;
   var store2 = () => chrome.storage.local;
   async function rememberRunTab2(tabId) {
     const rec = { commandId: currentCommandId, tabId, startedAt: Date.now() };
@@ -3828,7 +5873,7 @@
     const t = setInterval(() => {
       chrome.runtime.getPlatformInfo().catch(() => {
       });
-    }, KEEPALIVE_MS6);
+    }, KEEPALIVE_MS7);
     try {
       return await work();
     } finally {
@@ -3860,8 +5905,10 @@
     await rememberRunTab2(tab.id);
     return tab.id;
   }
-  function closeTab(tabId) {
-    if (tabId != null) chrome.tabs.remove(tabId).catch(() => {
+  async function closeTab(tabId) {
+    if (tabId == null) return;
+    await captureDiag(tabId);
+    chrome.tabs.remove(tabId).catch(() => {
     });
   }
   async function inPage(tabId, func, args = []) {
@@ -3895,8 +5942,8 @@
       if (verdict !== "wait") return verdict;
       await sleep7(pollMs());
     }
-    const last = await look(tabId);
-    return judgeTab(last) === "ready" ? "ready" : judgeDeadline(last);
+    const last2 = await look(tabId);
+    return judgeTab(last2) === "ready" ? "ready" : judgeDeadline(last2);
   }
   var waiting = /* @__PURE__ */ new Map();
   function noteCostcoMessage(tabId, message) {
@@ -3939,7 +5986,7 @@
       return { kind: "error", message: String(e).slice(0, 200) };
     } finally {
       if (tabId != null) waiting.delete(tabId);
-      closeTab(tabId);
+      await closeTab(tabId);
     }
   }
   function readCostcoOrders(orderNumbers) {
@@ -3986,7 +6033,7 @@
     } catch (e) {
       return { kind: "error", message: String(e).slice(0, 200) };
     } finally {
-      closeTab(tabId);
+      await closeTab(tabId);
     }
   }
   async function waitForDetails(tabId, orderNumber) {
@@ -4045,9 +6092,9 @@
       async set(p) {
         await chrome.storage.local.set({ [PAIRING_KEY]: p });
       },
-      async clear(code2) {
+      async clear(code3) {
         const got = await chrome.storage.local.get(PAIRING_KEY).catch(() => ({}));
-        if (got[PAIRING_KEY]?.code === code2) await chrome.storage.local.remove(PAIRING_KEY);
+        if (got[PAIRING_KEY]?.code === code3) await chrome.storage.local.remove(PAIRING_KEY);
       }
     };
   }
@@ -4630,8 +6677,8 @@
       const group = classifyGroup(url);
       if (!group) return;
       const dedupeKey = `${group}:${method}:${url}:${status}`;
-      const last = _recentForwards.get(dedupeKey) ?? 0;
-      if (Date.now() - last < 6e4) return;
+      const last2 = _recentForwards.get(dedupeKey) ?? 0;
+      if (Date.now() - last2 < 6e4) return;
       _recentForwards.set(dedupeKey, Date.now());
       const { trackerUrl, apiKey, extensionSecret, userId } = await Promise.resolve().then(() => (init_storage(), storage_exports)).then((m) => m.getSettings());
       if (!trackerUrl || !userId) return;
@@ -4717,10 +6764,10 @@
       }
     }
     if (!msalInstance) {
-      for (const name of ["msalInstance", "msal", "__msal", "msalApp", "azureMsal", "authInstance", "pca"]) {
-        if (isMsal(w[name])) {
-          msalInstance = w[name];
-          console.log("[CST-MAIN] found MSAL at window." + name);
+      for (const name2 of ["msalInstance", "msal", "__msal", "msalApp", "azureMsal", "authInstance", "pca"]) {
+        if (isMsal(w[name2])) {
+          msalInstance = w[name2];
+          console.log("[CST-MAIN] found MSAL at window." + name2);
           break;
         }
       }
@@ -4917,6 +6964,31 @@
         }
         continue;
       }
+      const mappedPlan = cmd.type === "RUN_PLAN" ? null : await mappedPlanFor(cmd.type, cmd.payload).catch(() => null);
+      if (cmd.type === "RUN_PLAN" || mappedPlan) {
+        if (!claimPlan2Run()) continue;
+        try {
+          let name2 = "";
+          let inputs = {};
+          try {
+            const p = cmd.payload ? JSON.parse(cmd.payload) : {};
+            if (cmd.type === "RUN_PLAN") {
+              name2 = String(p?.plan ?? "");
+              inputs = p?.inputs ?? {};
+            } else {
+              name2 = mappedPlan ?? "";
+              inputs = p;
+            }
+          } catch {
+          }
+          await patchCommand(base, cmd.id, "running", headers);
+          const out = await runPlanCommand(base, headers, name2, inputs, cmd.id, fetch, true);
+          await patchCommand(base, cmd.id, out.status, headers, out.result);
+        } finally {
+          releasePlan2Run();
+        }
+        continue;
+      }
       if (cmd.type === "FETCH_RETURN_LABEL") {
         if (returnLabelRunActive()) continue;
         await patchCommand(base, cmd.id, "running", headers);
@@ -4980,6 +7052,8 @@
   }
   var takenCostcoIds = /* @__PURE__ */ new Set();
   async function patchCommand(base, id, status, headers, result) {
+    if (status === "running") clearDiag();
+    else if (status === "failed") result = withDiag(result);
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const res = await fetch(`${base}/api/extension/commands/${id}`, {

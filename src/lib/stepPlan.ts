@@ -5,6 +5,7 @@
 // pure validator. A plan that fails it is never run.
 import PLANS_JSON from './plans.default.json' with { type: 'json' };
 import { EGIFT_HOSTS, type EgiftOpened } from './egiftCommand.ts';
+import { unavailableReason, validatePlan2, type Plan2 } from './plan2.ts';
 
 // ---- bundled caps and allowlists (a plan can only lower the caps, never widen the lists) ----
 
@@ -88,7 +89,17 @@ export interface Plan {
   patterns?: Record<string, string>;
   steps: Step[];
 }
-export interface PlanFile { version: number; plans: Record<string, Plan> }
+export interface PlanFile {
+  version: number;
+  /** Format-1 (eGift-shaped) plans. */
+  plans: Record<string, Plan>;
+  /** Format-2 (generic) plans this interpreter can run (src/lib/plan2.ts). */
+  plans2?: Record<string, Plan2>;
+  /** Format-2 plans left out, with why: needs a newer interpreter, or does not validate. The rest of the file still works. */
+  unavailable?: Record<string, string>;
+  /** Existing command types mapped to a format-2 plan name. */
+  commands?: Record<string, string>;
+}
 
 export const DEFAULT_TIMING: Timing = { pollMs: 1500, waitMs: 40_000, newTabWaitMs: 10_000 };
 
@@ -415,18 +426,41 @@ export function validatePlan(raw: unknown): PlanCheck {
   }
 }
 
-/** Checks a whole plan file ({ version, plans }). A plan file with any bad plan is rejected whole. */
+/**
+ * Checks a whole plan file ({ version, plans, commands? }). A bad format-1 plan rejects the file. A format-2 plan
+ * that needs a newer interpreter, or does not validate, is marked unavailable and the rest still works.
+ */
 export function validatePlanFile(raw: unknown): PlanFileCheck {
   if (!isObj(raw)) return { ok: false, reason: 'plan file must be an object' };
-  for (const k of Object.keys(raw)) if (k !== 'version' && k !== 'plans') return { ok: false, reason: `unknown top-level key "${k}"` };
+  for (const k of Object.keys(raw)) if (k !== 'version' && k !== 'plans' && k !== 'commands' && k !== 'schema') return { ok: false, reason: `unknown top-level key "${k}"` };
   if (typeof raw.version !== 'number' || !Number.isInteger(raw.version) || raw.version < 1) return { ok: false, reason: 'version must be a positive integer' };
   if (!isObj(raw.plans)) return { ok: false, reason: 'plans must be an object' };
+  const plans: Record<string, Plan> = {};
+  const plans2: Record<string, Plan2> = {};
+  const unavailable: Record<string, string> = {};
   for (const [name, plan] of Object.entries(raw.plans)) {
     if (!ID_RE.test(name)) return { ok: false, reason: `bad plan name "${name}"` };
+    if (isObj(plan) && plan.format === 2) {
+      const why = unavailableReason(plan);
+      if (why) { unavailable[name] = why; continue; }
+      const c2 = validatePlan2(plan);
+      if (c2.ok) plans2[name] = plan as unknown as Plan2; else unavailable[name] = `invalid: ${c2.reason}`.slice(0, 200);
+      continue;
+    }
     const c = validatePlan(plan);
     if (!c.ok) return { ok: false, reason: `plan "${name}": ${c.reason}` };
+    plans[name] = plan as unknown as Plan;
   }
-  return { ok: true, file: raw as unknown as PlanFile };
+  let commands: Record<string, string> | undefined;
+  if ('commands' in raw) {
+    if (!isObj(raw.commands)) return { ok: false, reason: 'commands must be an object' };
+    commands = {};
+    for (const [type, target] of Object.entries(raw.commands)) {
+      if (!/^[A-Z][A-Z0-9_]{2,40}$/.test(type) || typeof target !== 'string' || !ID_RE.test(target)) return { ok: false, reason: `bad command mapping "${type}"` };
+      commands[type] = target;
+    }
+  }
+  return { ok: true, file: { version: raw.version, plans, plans2, unavailable, ...(commands ? { commands } : {}) } };
 }
 
 const bundledCheck = validatePlanFile(PLANS_JSON);

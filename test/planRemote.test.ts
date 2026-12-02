@@ -18,6 +18,7 @@ async function sign(priv: CryptoKey, text: string) {
 }
 function planText(version: number, edit?: (f: any) => void): string {
   const f = JSON.parse(JSON.stringify(BUNDLED_PLANS));
+  delete f.plans2; delete f.unavailable; // derived by the validator, not part of the file
   f.version = version;
   edit?.(f);
   return JSON.stringify(f, null, 2);
@@ -163,4 +164,17 @@ test('the bundled public key is 32 bytes and imports as Ed25519', async () => {
   assert.equal(raw.length, 32);
   const key = await subtle.importKey('raw', raw, { name: 'Ed25519' }, false, ['verify']);
   assert.equal(key.type, 'public');
+});
+
+test('the plan fetch tells the tracker the interpreter version and the steps it can run', async () => {
+  const k = await keypair();
+  const text = planText(B + 1);
+  const seen: string[] = [];
+  const f = (async (url: string) => { seen.push(String(url)); return new Response(JSON.stringify({ plans: text, sig: await sign(k.priv, text) }), { status: 200 }); }) as unknown as typeof fetch;
+  await loadRemotePlans(tracker, { store: fakeStore().store, subtle, publicKeyB64: k.pub, fetch: f });
+  assert.equal(seen.length, 1);
+  const u = new URL(seen[0]);
+  assert.equal(u.pathname, '/api/extension/plans');
+  assert.match(u.searchParams.get('interp') ?? '', /^\d+$/);
+  assert.ok((u.searchParams.get('steps') ?? '').split(',').includes('download'));
 });
