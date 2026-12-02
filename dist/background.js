@@ -4648,7 +4648,7 @@ product products print pdf qr media store stores package packages delivery deliv
   }
 
   // src/lib/planKey.ts
-  var PLAN_PUBLIC_KEY_B64 = "xbcWJk6x2SGxbnBbVtOmBpuMp59DiRTQrb/fAGLNtEs=";
+  var PLAN_PUBLIC_KEY_B64 = "PJSuG/6QfP0Pjw1dmxI4lUNZrfzcWVjg+9SIlc3bnk4=";
 
   // src/lib/planRemote.ts
   var NEGOTIATION_QUERY = `interp=${INTERPRETER_VERSION}&steps=${STEP_NAMES.join(",")}&caps=${CAPABILITIES.join(",")}`;
