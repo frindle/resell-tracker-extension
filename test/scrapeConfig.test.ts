@@ -54,7 +54,7 @@ test('the bundled defaults load, validate and match the schema', () => {
   assert.equal(validateScrapeConfig(BUNDLED_SCRAPE_CONFIG).ok, true);
   assert.equal(Number.isInteger(BUNDLED_SCRAPE_CONFIG.version) && BUNDLED_SCRAPE_CONFIG.version >= 1, true);
   const keys = Object.keys(BUNDLED_SCRAPE_CONFIG.sites).sort();
-  assert.deepEqual(keys, ['amazon', 'bestbuyEgift', 'costco', 'costcoEgift', 'walmart']);
+  assert.deepEqual(keys, ['amazon', 'apiSpy', 'bestbuyEgift', 'bigsky', 'cashbackmonitor', 'costco', 'costcoEgift', 'walmart']);
   for (const [name, site] of Object.entries(BUNDLED_SCRAPE_CONFIG.sites)) {
     assert.deepEqual(Object.keys(site).sort(), [...SCRAPE_CATEGORIES].sort(), name);
     for (const cat of ['selectors', 'labels', 'patterns', 'urls'] as const) {

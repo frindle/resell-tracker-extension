@@ -1,12 +1,10 @@
 import { getSettings, setLastSync } from '../lib/storage';
 import { pushOrders } from '../lib/api';
 import type { ScrapedOrder, SyncMessage } from '../lib/types';
-import { COSTCO_SIGN_IN_MESSAGE, isSignInUrl } from '../lib/costcoCommand';
+import { COSTCO_SIGN_IN_MESSAGE, isSignInUrl, mapListOrder, type BcOrder } from '../lib/costcoCommand';
 import { getScrape, initScrapeConfig } from '../lib/scrapeConfig';
 
 const PAGE_SIZE = 16;
-const SKIP_STATUSES = new Set(['cancelled', 'canceled']);
-const DIGITAL_CARRIERS = new Set(['electronic delivery service', 'email delivery', 'email']);
 
 console.log('[CST] content script loaded', location.href);
 
@@ -25,65 +23,6 @@ function setBadge(text: string, color = '#3b82f6') {
 
 function formatDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function getMsalRefreshToken(): string {
-  const L = getScrape('costco').labels;
-  for (const storage of [sessionStorage, localStorage]) {
-    for (const key of Object.keys(storage)) {
-      if (!key.toLowerCase().includes(L.refreshTokenKey)) continue;
-      if (!key.includes(L.msalKeyMarker)) continue;
-      try {
-        const item = JSON.parse(storage.getItem(key) ?? '{}');
-        if (item.secret) return item.secret;
-      } catch { /* skip */ }
-    }
-  }
-  return '';
-}
-
-function dumpMsalAccessTokens() {
-  const L = getScrape('costco').labels;
-  for (const storage of [sessionStorage, localStorage]) {
-    for (const key of Object.keys(storage)) {
-      if (!key.toLowerCase().includes(L.accessTokenKey)) continue;
-      try {
-        const item = JSON.parse(storage.getItem(key) ?? '{}');
-        console.log('[CST] msal accesstoken key:', key);
-        console.log('[CST] msal accesstoken target/scope:', item.target, 'realm:', item.realm, 'exp:', item.expiresOn, 'secret prefix:', item.secret?.slice(0, 40));
-      } catch { /* skip */ }
-    }
-  }
-}
-
-async function getMsalToken(): Promise<string> {
-  const refreshToken = getMsalRefreshToken();
-  if (!refreshToken) { console.log('[CST] no refresh token found'); return ''; }
-
-  console.log('[CST] exchanging refresh token for fresh id_token…');
-  try {
-    const S = getScrape('costco');
-    const res = await fetch(
-      S.urls.tokenRefresh,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: refreshToken,
-          client_id: S.labels.msalClientId,
-          scope: S.labels.msalScope,
-        }).toString(),
-      },
-    );
-    if (!res.ok) { console.error('[CST] token refresh failed', res.status, await res.text()); return ''; }
-    const data = await res.json();
-    console.log('[CST] token refresh ok, keys:', Object.keys(data));
-    return data.id_token ?? data.access_token ?? '';
-  } catch (e) {
-    console.error('[CST] token refresh error', e);
-    return '';
-  }
 }
 
 async function getAuth(): Promise<{ token: string; clientId: string; warehouseNumber: string } | null> {
@@ -133,71 +72,6 @@ function getWarehouseNumber(): string {
   return '';
 }
 
-const ORDER_QUERY = `query getOnlineOrders($startDate:String!, $endDate:String!, $pageNumber:Int, $pageSize:Int, $warehouseNumber:String!) {
-  getOnlineOrders(startDate:$startDate, endDate:$endDate, pageNumber:$pageNumber, pageSize:$pageSize, warehouseNumber:$warehouseNumber) {
-    pageNumber
-    pageSize
-    totalNumberOfRecords
-    bcOrders {
-      orderHeaderId
-      orderPlacedDate: orderedDate
-      orderNumber: sourceOrderNumber
-      orderTotal
-      warehouseNumber
-      status
-      orderLineItems {
-        itemDescription
-        status
-        carrierItemCategory
-        shipment {
-          trackingNumber
-          carrierName
-        }
-      }
-    }
-  }
-}`;
-
-const RECEIPT_LIST_QUERY = `query receiptsWithCounts($startDate: String!, $endDate: String!, $documentType: String!, $documentSubType: String!) {
-  receiptsWithCounts(startDate: $startDate, endDate: $endDate, documentType: $documentType, documentSubType: $documentSubType) {
-    receipts {
-      transactionBarcode
-      transactionDateTime
-      warehouseName
-      total
-      itemArray { itemNumber }
-    }
-  }
-}`;
-
-const RECEIPT_DETAIL_QUERY = `query receiptsWithCounts($barcode: String!, $documentType: String!) {
-  receiptsWithCounts(barcode: $barcode, documentType: $documentType) {
-    receipts {
-      warehouseName warehouseAddress1 warehouseAddress2 warehouseCity warehouseState warehousePostalCode
-      transactionDateTime transactionDate companyNumber warehouseNumber operatorNumber warehouseShortName
-      registerNumber transactionNumber transactionType transactionBarcode
-      total subTotal taxes instantSavings totalItemCount membershipNumber
-      itemArray {
-        itemNumber itemDescription01 itemDescription02 itemIdentifier itemDepartmentNumber
-        unit amount taxFlag itemUnitPriceAmount
-      }
-      tenderArray { tenderTypeCode tenderDescription amountTender }
-      couponArray { upcnumberCoupon }
-    }
-  }
-}`;
-
-interface Shipment { trackingNumber: string; carrierName: string }
-interface LineItem { itemDescription: string; status: string; carrierItemCategory: string; shipment: Shipment[] }
-interface BcOrder {
-  orderHeaderId: string;
-  orderPlacedDate: string;
-  orderNumber: string;
-  orderTotal: number;
-  status: string;
-  orderLineItems: LineItem[];
-}
-
 async function fetchPage(
   auth: { token: string; clientId: string; warehouseNumber: string },
   startDate: string,
@@ -205,51 +79,22 @@ async function fetchPage(
   pageNumber: number,
 ): Promise<{ orders: BcOrder[]; total: number } | null> {
   try {
+    const L = getScrape('costco').labels;
     const body = JSON.stringify({
-      query: ORDER_QUERY,
+      query: L.ordersQuery,
       variables: { startDate, endDate, pageNumber, pageSize: PAGE_SIZE, warehouseNumber: auth.warehouseNumber },
     });
     const resp = await chrome.runtime.sendMessage({ type: 'COSTCO_GRAPHQL', token: auth.token, clientId: auth.clientId, body });
     if (resp?.error) { console.error('[CST] GraphQL background error', resp.error); return null; }
     if (!resp?.ok) { console.error('[CST] GraphQL error', resp?.status, resp?.text); return null; }
     const json = JSON.parse(resp.text);
-    const result = json?.data?.getOnlineOrders?.[0];
+    const result = json?.data?.[L.orderListKey]?.[0];
     if (!result) { console.error('[CST] unexpected GraphQL response shape', JSON.stringify(json).slice(0, 200)); return null; }
     return { orders: result.bcOrders ?? [], total: result.totalNumberOfRecords ?? 0 };
   } catch (e) {
     console.error('[CST] fetchPage failed', e);
     return null;
   }
-}
-
-function mapOrder(o: BcOrder): ScrapedOrder | null {
-  if (SKIP_STATUSES.has((o.status ?? '').toLowerCase())) return null;
-
-  const activeItems = o.orderLineItems.filter(li => !SKIP_STATUSES.has((li.status ?? '').toLowerCase()));
-
-  const descriptions = [...new Set(
-    activeItems.map(li => li.itemDescription?.trim()).filter(Boolean),
-  )];
-  const itemDescription = descriptions.join(', ').slice(0, 200);
-
-  const tracking = [...new Set(
-    activeItems
-      .flatMap(li => li.shipment ?? [])
-      .filter(s => s.trackingNumber && !DIGITAL_CARRIERS.has((s.carrierName ?? '').toLowerCase()))
-      .map(s => s.trackingNumber),
-  )];
-
-  return {
-    platform: 'Costco',
-    orderNumber: o.orderNumber,
-    orderDate: (o.orderPlacedDate ?? '').split('T')[0],
-    itemDescription,
-    cost: o.orderTotal,
-    shippingCost: 0,
-    shippingAddress: '',
-    trackingNumbers: tracking,
-    sourceUrl: getScrape('costco').urls.orderDetail.replace('{orderNumber}', () => o.orderNumber),
-  };
 }
 
 async function fetchCapturedReceipts(): Promise<{ list: Record<string, unknown>[]; details: Record<string, Record<string, unknown>> }> {
@@ -319,7 +164,7 @@ async function runSync() {
     for (const page of captured) {
       const p = page as { bcOrders?: BcOrder[] };
       for (const o of p.bcOrders ?? []) {
-        const mapped = mapOrder(o);
+        const mapped = mapListOrder(o, getScrape('costco'));
         if (mapped) allOrders.push(mapped);
       }
     }
@@ -336,7 +181,7 @@ async function runSync() {
       total = page.total;
 
       for (const o of page.orders) {
-        const mapped = mapOrder(o);
+        const mapped = mapListOrder(o, getScrape('costco'));
         if (mapped) allOrders.push(mapped);
       }
 
@@ -389,7 +234,7 @@ async function runSync() {
       const captured = await fetchCapturedReceipts();
       const toSend: Record<string, unknown>[] = [];
       for (const r of captured.list) {
-        const barcode = r.transactionBarcode as string;
+        const barcode = r[getScrape('costco').labels.receiptIdField] as string;
         // Prefer full detail if we captured it, otherwise use list data
         toSend.push(captured.details[barcode] ?? r);
       }

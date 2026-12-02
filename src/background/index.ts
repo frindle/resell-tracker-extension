@@ -18,7 +18,11 @@ import { extensionBrowser } from '../lib/browserTarget';
 import { orderCommandPlan, costcoReport, type CommandReport } from '../lib/costcoCommand';
 import { runCostcoSync, readCostcoOrders, noteCostcoMessage, claimCostcoRun, releaseCostcoRun, closeOrphanCostcoTab } from './costcoRun';
 import { loadRemotePlans } from '../lib/planRemote';
-import { initScrapeConfig, loadScrapeConfig, scrapeConfigIsStale } from '../lib/scrapeConfig';
+import { getScrape, initScrapeConfig, loadScrapeConfig, scrapeConfigIsStale } from '../lib/scrapeConfig';
+import { costcoGraphqlRequest, dateFilterOptions, inPageCostcoGraphql, inPageCycleDateFilter, COSTCO_DOMAIN } from '../lib/costcoPage';
+import { cbmStoreUrl } from '../lib/cbmParse';
+import { BIGSKY_DOMAIN } from '../lib/bigsky';
+import { classifyGroup, isBgCommitmentWrite } from '../lib/apiSpyMatch';
 import { localPairingStore, stepPairing } from '../lib/pairing';
 import { savePaired } from '../lib/storage';
 import { syncGroupLinkScripts } from '../lib/groupLinkScripts';
@@ -102,10 +106,12 @@ chrome.alarms.onAlarm.addListener(alarm => {
   }
 });
 
-const PLATFORM_CONFIG: Record<string, { host: string; url: string; script: string }> = {
-  Walmart: { host: 'www.walmart.com', url: 'https://www.walmart.com/orders', script: 'content/walmart.js' },
-  Costco: { host: 'www.costco.com', url: 'https://www.costco.com/myaccount/', script: 'content/costco.js' },
-  BigSkyBuyers: { host: 'www.bigskybuyers.com', url: 'https://www.bigskybuyers.com/main', script: 'content/bigskybuyers.js' },
+// The host and script are code (the manifest's content scripts match them); the
+// page opened comes from the scrape config, kept on the platform's own domain.
+const PLATFORM_CONFIG: Record<string, { host: string; url: () => string; script: string }> = {
+  Walmart: { host: 'www.walmart.com', url: () => getScrape('walmart').url('orders', 'walmart.com'), script: 'content/walmart.js' },
+  Costco: { host: 'www.costco.com', url: () => getScrape('costco').url('orders', COSTCO_DOMAIN), script: 'content/costco.js' },
+  BigSkyBuyers: { host: 'www.bigskybuyers.com', url: () => getScrape('bigsky').url('main', BIGSKY_DOMAIN), script: 'content/bigskybuyers.js' },
 };
 
 // Tabs we opened to do a scrape. We track them so we can:
@@ -155,7 +161,8 @@ async function triggerSyncInBackground(platform: string, activeTabId?: number, a
 
     let newTab: chrome.tabs.Tab;
     try {
-      newTab = await chrome.tabs.create({ url: config.url, active: true, windowId: currentWindowId });
+      await initScrapeConfig();
+      newTab = await chrome.tabs.create({ url: config.url(), active: true, windowId: currentWindowId });
     } catch (e) {
       console.error(`[BG] triggerSync: tabs.create FAILED for ${platform}`, e);
       return;
@@ -375,12 +382,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'CYCLE_DATE_FILTER') {
     const tabId = sender.tab?.id;
     if (!tabId) { sendResponse(null); return; }
-    chrome.scripting.executeScript({
+    initScrapeConfig().then(() => chrome.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
       func: inPageCycleDateFilter,
-      args: [message.sinceDate as string],
-    }).then(results => sendResponse(results[0]?.result ?? null))
+      args: [message.sinceDate as string, dateFilterOptions(getScrape('costco'))],
+    })).then(results => sendResponse(results[0]?.result ?? null))
       .catch(e => { console.error('[BG] CYCLE_DATE_FILTER error', e); sendResponse(null); });
     return true;
   }
@@ -412,18 +419,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'GET_MSAL_TOKEN') {
-    const tabId = sender.tab?.id;
-    if (!tabId) { sendResponse(null); return; }
-    chrome.scripting.executeScript({
-      target: { tabId },
-      world: 'MAIN',
-      func: inPageGetMsalToken,
-    }).then(results => sendResponse(results[0]?.result ?? null))
-      .catch(e => { console.error('[BG] GET_MSAL_TOKEN error', e); sendResponse(null); });
-    return true;
-  }
-
   if (message.type === 'GET_COSTCO_AUTH') {
     const tabId = sender.tab?.id;
     if (!tabId) { sendResponse(null); return; }
@@ -439,11 +434,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'COSTCO_GRAPHQL') {
     const tabId = sender.tab?.id;
     if (!tabId) { sendResponse({ error: 'no tab id' }); return; }
-    chrome.scripting.executeScript({
-      target: { tabId },
-      world: 'MAIN',
-      func: inPageCostcoGraphql,
-      args: [message.token, message.clientId, message.body],
+    initScrapeConfig().then(() => {
+      const req = costcoGraphqlRequest(getScrape('costco'));
+      return chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: inPageCostcoGraphql,
+        args: [req.url, req.headers, message.token, message.clientId, message.body],
+      });
     }).then(results => sendResponse(results[0]?.result ?? { error: 'no result' }))
       .catch(e => sendResponse({ error: String(e) }));
     return true;
@@ -597,7 +595,7 @@ async function triggerCommitmentSyncIfRelevant(entry: Record<string, unknown>) {
     // BG's commitment endpoints all live under /v1/commitment/ — fire on
     // edits, creates, deletes. The fulfilled/count change is the whole
     // point of the sync.
-    if (!/buyinggroup\.com.*\/v1\/commitment\/(edit|create|delete|update|cancel)/i.test(url)) return;
+    if (!isBgCommitmentWrite(url)) return;
 
     if (_commitmentSyncTimer) clearTimeout(_commitmentSyncTimer);
     _commitmentSyncTimer = setTimeout(async () => {
@@ -657,13 +655,6 @@ async function forwardErrorIfRelevant(entry: Record<string, unknown>) {
   } catch { /* never throw from a fire-and-forget logger */ }
 }
 
-function classifyGroup(url: string): string | null {
-  if (/cardcenter\.cc/i.test(url)) return 'CC';
-  if (/buyinggroup\.com|prod\.buyinggroup\.com/i.test(url)) return 'BG';
-  if (/bfmr\.com/i.test(url)) return 'BFMR';
-  if (/bigskybuyers\.com/i.test(url)) return 'BigSky';
-  return null;
-}
 
 async function injectSpy(tabId: number) {
   await chrome.scripting.executeScript({ target: { tabId }, files: ['content/api-spy-bridge.js'] });
@@ -689,137 +680,6 @@ chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   if (!urlMatchesPattern(tab.url, pattern)) return;
   injectSpy(tabId).catch(() => {});
 });
-
-// Runs in MAIN world — finds Costco's MSAL instance and calls acquireTokenSilent
-async function inPageGetMsalToken(): Promise<string | null> {
-  const w = window as unknown as Record<string, unknown>;
-
-  // Log all window keys that look auth/token related so we can identify the instance
-  const interesting: string[] = [];
-  for (const key of Object.keys(w)) {
-    if (/msal|azure|token|auth|costco.*auth|azuretoken/i.test(key)) interesting.push(key);
-  }
-  console.log('[CST-MAIN] interesting window keys:', interesting);
-
-  // Scan ALL window properties for an MSAL-like instance (getAllAccounts + acquireTokenSilent)
-  type MsalLike = { getAllAccounts(): unknown[]; acquireTokenSilent(r: unknown): Promise<{ idToken?: string; accessToken?: string }> };
-  let msalInstance: MsalLike | null = null;
-
-  function isMsal(v: unknown): v is MsalLike {
-    return !!v && typeof v === 'object' &&
-      typeof (v as Record<string, unknown>).getAllAccounts === 'function' &&
-      typeof (v as Record<string, unknown>).acquireTokenSilent === 'function';
-  }
-
-  for (const key of Object.keys(w)) {
-    const v = w[key];
-    if (isMsal(v)) { msalInstance = v; console.log('[CST-MAIN] found MSAL at window.' + key); break; }
-    // Check one level deep (e.g. window.AzureAuth.msalInstance)
-    if (v && typeof v === 'object') {
-      for (const k2 of Object.keys(v as object)) {
-        const v2 = (v as Record<string, unknown>)[k2];
-        if (isMsal(v2)) { msalInstance = v2; console.log('[CST-MAIN] found MSAL at window.' + key + '.' + k2); break; }
-      }
-      if (msalInstance) break;
-    }
-  }
-
-  // Also try common explicit names
-  if (!msalInstance) {
-    for (const name of ['msalInstance', 'msal', '__msal', 'msalApp', 'azureMsal', 'authInstance', 'pca']) {
-      if (isMsal(w[name])) { msalInstance = w[name] as MsalLike; console.log('[CST-MAIN] found MSAL at window.' + name); break; }
-    }
-  }
-
-  if (!msalInstance) { console.log('[CST-MAIN] no MSAL instance found'); return null; }
-
-  const accounts = msalInstance.getAllAccounts();
-  if (!accounts.length) { console.log('[CST-MAIN] MSAL: no accounts'); return null; }
-  const account = accounts[0] as Record<string, unknown>;
-  console.log('[CST-MAIN] found account:', account.username ?? account.localAccountId);
-
-  try {
-    const result = await msalInstance.acquireTokenSilent({ account, scopes: ['openid', 'profile'] });
-    console.log('[CST-MAIN] acquireTokenSilent ok, idToken:', !!result.idToken, 'accessToken:', !!result.accessToken);
-    return result.idToken ?? result.accessToken ?? null;
-  } catch (e) {
-    console.error('[CST-MAIN] acquireTokenSilent failed', String(e));
-    return null;
-  }
-}
-
-// Runs in MAIN world — selects each date period in the dropdown back to sinceDate,
-// waiting for each XHR to be captured by the interceptor before moving on.
-async function inPageCycleDateFilter(sinceDate: string): Promise<number> {
-  const MONTHS: Record<string, number> = {
-    january: 0, february: 1, march: 2, april: 3, may: 4, june: 5,
-    july: 6, august: 7, september: 8, october: 9, november: 10, december: 11,
-  };
-
-  const since = new Date(sinceDate);
-
-  const sel = document.getElementById('Showing') as HTMLSelectElement | null;
-  if (!sel) { console.log('[CST-MAIN] date select not found'); return 0; }
-
-  // "Last 3 Months" is already loaded on page load — start from index 1
-  let clicked = 0;
-  for (let i = 1; i < sel.options.length; i++) {
-    const text = sel.options[i].text.trim(); // e.g. "2025 September - November"
-    const m = text.match(/^(\d{4})\s+(\w+)\s*-\s*(\w+)$/);
-    if (!m) continue;
-
-    const year = parseInt(m[1]);
-    const endMonthIdx = MONTHS[m[3].toLowerCase()];
-    if (endMonthIdx === undefined) continue;
-
-    // The period ends on the last day of endMonth in year
-    const periodEnd = new Date(year, endMonthIdx + 1, 0); // last day of endMonth
-    if (periodEnd < since) break; // periods are newest-first, stop when past sinceDate
-
-    const before = (window as unknown as Record<string, unknown>).__costcoAllOrders as unknown[] | undefined;
-    const beforeLen = before?.length ?? 0;
-
-    sel.value = sel.options[i].value || text;
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-    console.log('[CST-MAIN] selected date period:', text);
-    clicked++;
-
-    // Wait up to 8s for the interceptor to capture a new page
-    await new Promise<void>(resolve => {
-      let waited = 0;
-      const interval = setInterval(() => {
-        waited += 200;
-        const current = (window as unknown as Record<string, unknown>).__costcoAllOrders as unknown[] | undefined;
-        if ((current?.length ?? 0) > beforeLen || waited >= 8000) {
-          clearInterval(interval);
-          resolve();
-        }
-      }, 200);
-    });
-
-    await new Promise(r => setTimeout(r, 400)); // brief pause between selections
-  }
-
-  console.log('[CST-MAIN] date cycling done, clicked', clicked, 'periods');
-  return clicked;
-}
-
-// Runs in the page's MAIN world — uses XHR like Costco's own app (fetch gets 401, XHR gets 200)
-function inPageCostcoGraphql(token: string, clientId: string, body: string): Promise<{ ok: boolean; status: number; text: string }> {
-  return new Promise(resolve => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', 'https://ecom-api.costco.com/ebusiness/order/v1/orders/graphql');
-    xhr.setRequestHeader('content-type', 'application/json-patch+json');
-    xhr.setRequestHeader('costco-x-authorization', `Bearer ${token}`);
-    xhr.setRequestHeader('costco-x-wcs-clientid', clientId);
-    xhr.setRequestHeader('costco.env', 'ecom');
-    xhr.setRequestHeader('costco.service', 'restOrders');
-    xhr.setRequestHeader('client-identifier', crypto.randomUUID());
-    xhr.onload = () => resolve({ ok: xhr.status < 400, status: xhr.status, text: xhr.responseText });
-    xhr.onerror = () => resolve({ ok: false, status: 0, text: 'network error' });
-    xhr.send(body);
-  });
-}
 
 // ── Tracker-driven command polling ────────────────────────────────────────────
 
@@ -1084,9 +944,11 @@ async function runScrapeCbm(trackerBase: string, headers: Record<string, string>
   const results: { merchant: string; rateCount: number; ok: boolean }[] = [];
 
   // Open CBM page for each merchant sequentially, wait for content script to report back
+  await initScrapeConfig();
+  const cbm = getScrape('cashbackmonitor');
   for (const merchant of merchants) {
-    const slug = merchant.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
-    const url = `https://www.cashbackmonitor.com/cashback-store/${slug}/?vendor=${encodeURIComponent(merchant)}`;
+    const url = cbmStoreUrl(merchant, cbm);
+    if (!url) { results.push({ merchant, ok: false, rateCount: 0 }); continue; }
 
     const result = await new Promise<{ ok: boolean; rateCount: number }>(resolve => {
       let openedTabId: number | undefined;
@@ -1101,7 +963,7 @@ async function runScrapeCbm(trackerBase: string, headers: Record<string, string>
         pendingCbmScrapes.delete(merchant);
         if (openedTabId) chrome.tabs.remove(openedTabId).catch(() => {});
         settle({ ok: false, rateCount: 0 });
-      }, 15000);
+      }, cbm.timeoutsMs.scrapeMs);
 
       pendingCbmScrapes.set(merchant, (ok, rateCount) => {
         clearTimeout(timeoutId);

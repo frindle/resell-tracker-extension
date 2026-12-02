@@ -270,7 +270,7 @@
   var init_scrapeConfig_default = __esm({
     "src/lib/scrapeConfig.default.json"() {
       scrapeConfig_default_default = {
-        version: 4,
+        version: 5,
         sites: {
           amazon: {
             selectors: {
@@ -287,7 +287,9 @@
               trackingPath: "^(?:/progress-tracker/package(?:/.*)?|/gp/your-account/ship-track|/gp/css/shiptrack/view\\.html)$"
             },
             urls: {
-              host: "www.amazon.com"
+              host: "www.amazon.com",
+              ordersStart: "https://www.amazon.com/your-orders/orders?timeFilter=last30",
+              orderDetail: "https://www.amazon.com/gp/your-account/order-details?orderID={orderNumber}"
             },
             timeoutsMs: {
               quietMs: 1500,
@@ -297,18 +299,35 @@
             }
           },
           costco: {
-            selectors: {},
+            selectors: {
+              dateFilter: "#Showing"
+            },
             labels: {
               refreshTokenKey: "refreshtoken",
               accessTokenKey: "accesstoken",
               msalKeyMarker: "a3a5186b",
               msalClientId: "a3a5186b-7c89-4b4c-93a8-dd604e930757",
-              msalScope: "openid profile offline_access"
+              msalScope: "openid profile offline_access",
+              appId: "4900eb1f-0c10-4bd9-99c3-c59e6c1ecebf",
+              authHeader: "costco-x-authorization",
+              clientIdHeader: "costco-x-wcs-clientid",
+              graphqlHeaders: '[["content-type","application/json-patch+json"],["costco-x-authorization","Bearer {token}"],["costco-x-wcs-clientid","{clientId}"],["costco.env","ecom"],["costco.service","restOrders"],["client-identifier","{uuid}"]]',
+              ordersQuery: "query getOnlineOrders($startDate:String!, $endDate:String!, $pageNumber:Int, $pageSize:Int, $warehouseNumber:String!) {\n  getOnlineOrders(startDate:$startDate, endDate:$endDate, pageNumber:$pageNumber, pageSize:$pageSize, warehouseNumber:$warehouseNumber) {\n    pageNumber\n    pageSize\n    totalNumberOfRecords\n    bcOrders {\n      orderHeaderId\n      orderPlacedDate: orderedDate\n      orderNumber: sourceOrderNumber\n      orderTotal\n      warehouseNumber\n      status\n      orderLineItems {\n        itemDescription\n        status\n        carrierItemCategory\n        shipment {\n          trackingNumber\n          carrierName\n        }\n      }\n    }\n  }\n}",
+              orderListKey: "getOnlineOrders",
+              orderDetailsKey: "getOrderDetails",
+              receiptsKey: "receiptsWithCounts",
+              detailOrderNumberField: "orderNumber",
+              receiptIdField: "transactionBarcode"
             },
             patterns: {
               warehouseKey: "store|warehouse|wh",
               warehouseValue: "^\\d{3,4}$",
-              appIdHash: "^#\\/app\\/([^/]+)\\/"
+              appIdHash: "^#\\/app\\/([^/]+)\\/",
+              skipStatus: "^(?:cancelled|canceled)$",
+              digitalCarrier: "^(?:electronic delivery service|email delivery|email)$",
+              notACard: "coupon|shop\\s*card|gift|cash|stored\\s*value|membership",
+              signInUrl: "signin\\.costco\\.com|\\/logon|LogonForm|\\/login",
+              dateFilterOption: "^(\\d{4})\\s+(\\w+)\\s*-\\s*(\\w+)$"
             },
             urls: {
               tokenRefresh: "https://signin.costco.com/e0714dd4-784d-46d6-a278-3e29553483eb/B2C_1A_SSO_WCS_signup_signin_209/oauth2/v2.0/token",
@@ -316,7 +335,8 @@
               orders: "https://www.costco.com/myaccount/",
               orderDetailHash: "#/app/{appId}/orderdetails/{orderNumber}",
               apiHost: "ecom-api.costco.com",
-              graphqlPath: "order/v1/orders/graphql"
+              graphqlPath: "order/v1/orders/graphql",
+              graphql: "https://ecom-api.costco.com/ebusiness/order/v1/orders/graphql"
             },
             timeoutsMs: {
               authWaitMs: 2e4,
@@ -327,7 +347,10 @@
               detailWaitMs: 2e4,
               ordersTimeoutMs: 3e5,
               detailDelayMs: 500,
-              pollMs: 500
+              pollMs: 500,
+              dateFilterWaitMs: 8e3,
+              dateFilterPollMs: 200,
+              dateFilterPauseMs: 400
             }
           },
           walmart: {
@@ -346,7 +369,12 @@
               deliveryPhoto: 'img[alt="Proof of delivery location"], img[src*="/delivery-photo/"]'
             },
             labels: {
-              groupsKeyPrefix: "groups_"
+              groupsKeyPrefix: "groups_",
+              nextDataOrderPath: "props.pageProps.initialData.data.order",
+              groupAddressPath: "deliveryAddress.address.addressString",
+              groupItemNamePath: "items.0.productInfo.name",
+              grandTotalPath: "priceDetails.grandTotal.value",
+              scriptMarkers: "orderDate|placedDate|totalAmount|financeTotal"
             },
             patterns: {
               cancelledOrReturned: "(?:\\b(?:cancell?ed|cancellation|returned|refunded)\\b|we had to cancel|we['\u2019]ve canceled|cancel these items|won['\u2019]t be charged|released the temporary hold)",
@@ -450,6 +478,66 @@
             patterns: {},
             urls: {},
             timeoutsMs: {}
+          },
+          bigsky: {
+            selectors: {},
+            labels: {
+              scanProcedure: "scan.getScanByUser",
+              notCheckedInProcedure: "tracking.getNotCheckedInTracking",
+              batchInput: '{"0":{"json":null,"meta":{"values":["undefined"]}}}',
+              resultPath: "0.result.data.json",
+              scanTrackingField: "trackingNumber",
+              scanItemField: "itemName",
+              scanTotalField: "lineTotal",
+              scanDateField: "scanDate",
+              scanPaidField: "paymentDate",
+              notCheckedInTrackingField: "tracking"
+            },
+            patterns: {},
+            urls: {
+              main: "https://www.bigskybuyers.com/main",
+              trpc: "https://www.bigskybuyers.com/api/trpc/{procedure}?batch=1&input={input}"
+            },
+            timeoutsMs: {}
+          },
+          cashbackmonitor: {
+            selectors: {
+              sectionHeading: "h2, h3, h4, .cbm-section-title, .cbm_tab_title",
+              rateTable: "table.cbm2",
+              rateRow: "tr",
+              rateCell: "td.l",
+              portalLink: 'a[href*="/go-to/"]',
+              rate: 'span[id^="ra"]'
+            },
+            labels: {
+              cashbackHeading: "cashback",
+              portalCellIndex: "1",
+              rateCellIndex: "2"
+            },
+            patterns: {
+              storePath: "/cashback-store/([^/]+)",
+              noRate: "^(?:n/a|N/A)$",
+              slugDrop: "[^a-z0-9-]"
+            },
+            urls: {
+              store: "https://www.cashbackmonitor.com/cashback-store/{slug}/?vendor={vendor}"
+            },
+            timeoutsMs: {
+              scrapeMs: 15e3
+            }
+          },
+          apiSpy: {
+            selectors: {},
+            labels: {},
+            patterns: {
+              cardcenterUrl: "cardcenter\\.cc",
+              buyinggroupUrl: "buyinggroup\\.com|prod\\.buyinggroup\\.com",
+              bfmrUrl: "bfmr\\.com",
+              bigskyUrl: "bigskybuyers\\.com",
+              bgCommitmentWrite: "buyinggroup\\.com.*\\/v1\\/commitment\\/(edit|create|delete|update|cancel)"
+            },
+            urls: {},
+            timeoutsMs: {}
           }
         }
       };
@@ -506,11 +594,123 @@
     }
     return { ok: true, config: { version, sites } };
   }
+  function adopt(config, source, etag) {
+    active = config;
+    activeSource = source;
+    activeEtag = etag;
+    resolved = /* @__PURE__ */ new Map();
+  }
   function describeScrapeStatus(s) {
     const x = s ?? { version: BUNDLED_SCRAPE_CONFIG.version, source: "bundled" };
     return `Scrape config v${x.version} (${x.source})`;
   }
-  var import_browser_polyfill_min5, SCRAPE_CATEGORIES, NAME_RE, SITE_RE, MAX_STRING, MAX_MS, bundledCheck, BUNDLED_SCRAPE_CONFIG, SCRAPE_STATUS_KEY;
+  function chromeStore() {
+    return {
+      async get() {
+        return (await chrome.storage.local.get(SCRAPE_STORAGE_KEY))[SCRAPE_STORAGE_KEY];
+      },
+      async put(v) {
+        await chrome.storage.local.set({ [SCRAPE_STORAGE_KEY]: v });
+      },
+      async putStatus(s) {
+        await chrome.storage.local.set({ [SCRAPE_STATUS_KEY]: s });
+      }
+    };
+  }
+  function readStored(raw) {
+    if (!isPlainObject(raw)) return null;
+    const v = validateScrapeConfig(raw.config);
+    if (!v.ok) return null;
+    return { config: v.config, etag: typeof raw.etag === "string" ? raw.etag : null, fetchedAt: typeof raw.fetchedAt === "number" ? raw.fetchedAt : 0 };
+  }
+  function adoptStored(stored) {
+    if (stored && stored.config.version >= BUNDLED_SCRAPE_CONFIG.version) {
+      adopt(stored.config, "cache", stored.etag);
+      return true;
+    }
+    return false;
+  }
+  function initScrapeConfig(store) {
+    if (!initPromise) {
+      const s = store ?? chromeStore();
+      initPromise = (async () => {
+        try {
+          adoptStored(readStored(await s.get()));
+        } catch {
+        }
+        if (!store && typeof chrome !== "undefined" && chrome.storage?.onChanged) {
+          chrome.storage.onChanged.addListener((changes, area) => {
+            const ch = changes[SCRAPE_STORAGE_KEY];
+            if (area !== "local" || !ch) return;
+            const next = readStored(ch.newValue);
+            if (next && next.config.version >= active.version) adopt(next.config, "cache", next.etag);
+          });
+        }
+      })();
+    }
+    return initPromise;
+  }
+  function isSiteUrl(value, domain) {
+    if (!value) return false;
+    let u;
+    try {
+      u = new URL(value);
+    } catch {
+      return false;
+    }
+    const host = u.hostname.toLowerCase();
+    const d = domain.toLowerCase();
+    return u.protocol === "https:" && (host === d || host.endsWith("." + d));
+  }
+  function fillTemplate(template, vars) {
+    return template.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g, (m, k) => Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : m);
+  }
+  function readPath(value, path) {
+    let cur = value;
+    for (const key of path.split(".")) {
+      if (cur == null) return void 0;
+      cur = cur[key];
+    }
+    return cur;
+  }
+  function compile(src, flags) {
+    if (src === void 0) return null;
+    try {
+      return new RegExp(src, flags);
+    } catch {
+      return null;
+    }
+  }
+  function getScrape(siteKey) {
+    const hit = resolved.get(siteKey);
+    if (hit) return hit;
+    const def = Object.prototype.hasOwnProperty.call(BUNDLED_SCRAPE_CONFIG.sites, siteKey) ? BUNDLED_SCRAPE_CONFIG.sites[siteKey] : void 0;
+    const cur = Object.prototype.hasOwnProperty.call(active.sites, siteKey) ? active.sites[siteKey] : void 0;
+    const out = {
+      selectors: { ...def?.selectors, ...cur?.selectors },
+      labels: { ...def?.labels, ...cur?.labels },
+      patterns: { ...def?.patterns, ...cur?.patterns },
+      urls: { ...def?.urls, ...cur?.urls },
+      timeoutsMs: { ...def?.timeoutsMs, ...cur?.timeoutsMs },
+      regex(name2, flags) {
+        return compile(out.patterns[name2], flags) ?? compile(def?.patterns[name2], flags) ?? new RegExp("(?!)", flags && flags.replace(/[uv]/g, ""));
+      },
+      url(name2, domain, vars) {
+        for (const tpl2 of [out.urls[name2], def?.urls[name2]]) {
+          if (!tpl2 || !isSiteUrl(tpl2, domain)) continue;
+          const filled = vars ? fillTemplate(tpl2, vars) : tpl2;
+          if (isSiteUrl(filled, domain)) return filled;
+        }
+        return "";
+      },
+      list(name2) {
+        return (out.labels[name2] ?? "").split("|").filter(Boolean);
+      }
+    };
+    resolved.set(siteKey, out);
+    return out;
+  }
+  var import_browser_polyfill_min5, SCRAPE_CATEGORIES, NAME_RE, SITE_RE, MAX_STRING, MAX_MS, bundledCheck, BUNDLED_SCRAPE_CONFIG, active, activeSource, activeEtag, resolved, initPromise, SCRAPE_STORAGE_KEY, SCRAPE_STATUS_KEY;
   var init_scrapeConfig = __esm({
     "src/lib/scrapeConfig.ts"() {
       "use strict";
@@ -523,7 +723,33 @@
       MAX_MS = 864e5;
       bundledCheck = validateScrapeConfig(scrapeConfig_default_default);
       BUNDLED_SCRAPE_CONFIG = bundledCheck.ok ? bundledCheck.config : scrapeConfig_default_default;
+      active = BUNDLED_SCRAPE_CONFIG;
+      activeSource = "bundled";
+      activeEtag = null;
+      resolved = /* @__PURE__ */ new Map();
+      initPromise = null;
+      SCRAPE_STORAGE_KEY = "scrapeConfig";
       SCRAPE_STATUS_KEY = "scrapeConfigStatus";
+    }
+  });
+
+  // src/lib/walmartData.ts
+  function nextDataOrder(nd, S) {
+    return readPath(nd, S.labels.nextDataOrderPath ?? "") ?? null;
+  }
+  function firstGroup(order, S) {
+    const groupsKey = Object.keys(order).find((k) => k.startsWith(S.labels.groupsKeyPrefix));
+    return groupsKey ? order[groupsKey]?.[0] : null;
+  }
+  function groupItemName(group, S) {
+    return readPath(group, S.labels.groupItemNamePath ?? "");
+  }
+  var import_browser_polyfill_min6;
+  var init_walmartData = __esm({
+    "src/lib/walmartData.ts"() {
+      "use strict";
+      import_browser_polyfill_min6 = __toESM(require_browser_polyfill_min(), 1);
+      init_scrapeConfig();
     }
   });
 
@@ -957,11 +1183,11 @@
   });
 
   // src/lib/egiftCommand.ts
-  var import_browser_polyfill_min6, EGIFT_HOSTS, BOT_HOLD_MS;
+  var import_browser_polyfill_min7, EGIFT_HOSTS, BOT_HOLD_MS;
   var init_egiftCommand = __esm({
     "src/lib/egiftCommand.ts"() {
       "use strict";
-      import_browser_polyfill_min6 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min7 = __toESM(require_browser_polyfill_min(), 1);
       EGIFT_HOSTS = ["www.memberedelivery.com"];
       BOT_HOLD_MS = 10 * 6e4;
     }
@@ -1428,11 +1654,11 @@
       return { ok: false, reason: "plan could not be checked" };
     }
   }
-  var import_browser_polyfill_min7, INTERPRETER_VERSION, STEP_NAMES, CAPABILITIES, PLAN2_CAPS, DEFAULT_IMAGE_BYTES, PLAN2_ENDPOINTS, HOST_RE, LOCAL_SUFFIX, REF_RE, Bad, bad, MAX_STR, MAX_RX, ID_RE, NAME_RE2, CODE_RE, ATTRS, KEYS, FORMATS;
+  var import_browser_polyfill_min8, INTERPRETER_VERSION, STEP_NAMES, CAPABILITIES, PLAN2_CAPS, DEFAULT_IMAGE_BYTES, PLAN2_ENDPOINTS, HOST_RE, LOCAL_SUFFIX, REF_RE, Bad, bad, MAX_STR, MAX_RX, ID_RE, NAME_RE2, CODE_RE, ATTRS, KEYS, FORMATS;
   var init_plan2 = __esm({
     "src/lib/plan2.ts"() {
       "use strict";
-      import_browser_polyfill_min7 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min8 = __toESM(require_browser_polyfill_min(), 1);
       INTERPRETER_VERSION = 3;
       STEP_NAMES = [
         "open",
@@ -1820,11 +2046,11 @@
     }
     return { ok: true, file: { version: raw.version, plans, plans2, unavailable, ...commands ? { commands } : {} } };
   }
-  var import_browser_polyfill_min8, PLAN_CAPS, PLAN_HOST_ALLOWLIST, PLAN_ENDPOINTS, PLAN_INPUTS, VALUE_INPUTS, PLAN_FAILURE_CODES, ID_RE2, MAX_STR2, MAX_RX2, MAX_MS2, OPENED, Bad2, bad2, bundledCheck2, BUNDLED_PLANS, BUNDLED_PLANS_ERROR;
+  var import_browser_polyfill_min9, PLAN_CAPS, PLAN_HOST_ALLOWLIST, PLAN_ENDPOINTS, PLAN_INPUTS, VALUE_INPUTS, PLAN_FAILURE_CODES, ID_RE2, MAX_STR2, MAX_RX2, MAX_MS2, OPENED, Bad2, bad2, bundledCheck2, BUNDLED_PLANS, BUNDLED_PLANS_ERROR;
   var init_stepPlan = __esm({
     "src/lib/stepPlan.ts"() {
       "use strict";
-      import_browser_polyfill_min8 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min9 = __toESM(require_browser_polyfill_min(), 1);
       init_plans_default();
       init_egiftCommand();
       init_plan2();
@@ -1864,11 +2090,11 @@
   });
 
   // src/lib/planKey.ts
-  var import_browser_polyfill_min9;
+  var import_browser_polyfill_min10;
   var init_planKey = __esm({
     "src/lib/planKey.ts"() {
       "use strict";
-      import_browser_polyfill_min9 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min10 = __toESM(require_browser_polyfill_min(), 1);
     }
   });
 
@@ -1877,11 +2103,11 @@
     const x = s ?? { source: "bundled", version: BUNDLED_PLANS?.version ?? 0, code: "no-tracker" };
     return `Plans v${x.version} (${x.source}, ${x.code})`;
   }
-  var import_browser_polyfill_min10, NEGOTIATION_QUERY, PLAN_STATUS_KEY;
+  var import_browser_polyfill_min11, NEGOTIATION_QUERY, PLAN_STATUS_KEY;
   var init_planRemote = __esm({
     "src/lib/planRemote.ts"() {
       "use strict";
-      import_browser_polyfill_min10 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min11 = __toESM(require_browser_polyfill_min(), 1);
       init_stepPlan();
       init_planKey();
       init_plan2();
@@ -1972,11 +2198,11 @@
       }
     };
   }
-  var import_browser_polyfill_min11, PAIRING_KEY, PAIRING_TTL_MS, PAIRING_POLL_MS;
+  var import_browser_polyfill_min12, PAIRING_KEY, PAIRING_TTL_MS, PAIRING_POLL_MS;
   var init_pairing = __esm({
     "src/lib/pairing.ts"() {
       "use strict";
-      import_browser_polyfill_min11 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min12 = __toESM(require_browser_polyfill_min(), 1);
       PAIRING_KEY = "pendingPairing";
       PAIRING_TTL_MS = 9.5 * 6e4;
       PAIRING_POLL_MS = 2e3;
@@ -1984,11 +2210,11 @@
   });
 
   // src/lib/scrubLink.ts
-  var import_browser_polyfill_min12;
+  var import_browser_polyfill_min13;
   var init_scrubLink = __esm({
     "src/lib/scrubLink.ts"() {
       "use strict";
-      import_browser_polyfill_min12 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min13 = __toESM(require_browser_polyfill_min(), 1);
     }
   });
 
@@ -1999,11 +2225,11 @@
   function originsForGroup(site) {
     return [`https://*.${site.domain}/*`, `https://${site.domain}/*`];
   }
-  var import_browser_polyfill_min13, GROUP_SITES, GROUP_LINKS_KEY;
+  var import_browser_polyfill_min14, GROUP_SITES, GROUP_LINKS_KEY;
   var init_groupLinks = __esm({
     "src/lib/groupLinks.ts"() {
       "use strict";
-      import_browser_polyfill_min13 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min14 = __toESM(require_browser_polyfill_min(), 1);
       init_scrubLink();
       GROUP_SITES = [
         { key: "bfmr", label: "BFMR", domain: "bfmr.com" },
@@ -2036,11 +2262,11 @@
       });
     }
   }
-  var import_browser_polyfill_min14, idFor;
+  var import_browser_polyfill_min15, idFor;
   var init_groupLinkScripts = __esm({
     "src/lib/groupLinkScripts.ts"() {
       "use strict";
-      import_browser_polyfill_min14 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min15 = __toESM(require_browser_polyfill_min(), 1);
       init_groupLinks();
       idFor = (s) => `group-links-${s.key}`;
     }
@@ -2050,22 +2276,23 @@
   function extensionBrowser(extensionBaseUrl) {
     return extensionBaseUrl.startsWith("moz-extension://") ? "firefox" : "chrome";
   }
-  var import_browser_polyfill_min15;
+  var import_browser_polyfill_min16;
   var init_browserTarget = __esm({
     "src/lib/browserTarget.ts"() {
       "use strict";
-      import_browser_polyfill_min15 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min16 = __toESM(require_browser_polyfill_min(), 1);
     }
   });
 
   // src/options/options.ts
   var require_options = __commonJS({
     "src/options/options.ts"() {
-      var import_browser_polyfill_min16 = __toESM(require_browser_polyfill_min());
+      var import_browser_polyfill_min17 = __toESM(require_browser_polyfill_min());
       init_storage();
       init_api();
       init_tracker_script();
       init_scrapeConfig();
+      init_walmartData();
       init_planRemote();
       init_pairing();
       init_groupLinks();
@@ -2267,6 +2494,8 @@
               return;
             }
             status.textContent = `Backfilling ${orders.length} orders\u2026`;
+            await initScrapeConfig();
+            const W = getScrape("walmart");
             let filled = 0;
             let skipped = 0;
             for (const order of orders) {
@@ -2277,7 +2506,7 @@
                   skipped++;
                   continue;
                 }
-                const url = order.sourceUrl ?? `https://www.walmart.com/orders/${order.orderNumber}`;
+                const url = order.sourceUrl ?? W.url("orderDetail", "walmart.com", { orderNumber: order.orderNumber });
                 const resp = await chrome.runtime.sendMessage({ type: "FETCH_HTML", url });
                 if (resp?.error || !resp?.html) {
                   skipped++;
@@ -2288,21 +2517,18 @@
                 let address = "";
                 if (order.platform === "Walmart") {
                   if (!order.itemDescription || !order.shippingAddress) {
-                    const nextDataEl = doc.querySelector("#__NEXT_DATA__");
+                    const nextDataEl = doc.querySelector(W.selectors.nextData);
                     if (nextDataEl?.textContent) {
                       try {
-                        const nd = JSON.parse(nextDataEl.textContent);
-                        const ndOrder = nd.props?.pageProps?.initialData?.data?.order;
+                        const ndOrder = nextDataOrder(JSON.parse(nextDataEl.textContent), W);
                         if (ndOrder) {
-                          const groupsKey = Object.keys(ndOrder).find((k) => k.startsWith("groups_"));
-                          const firstGroup = groupsKey ? ndOrder[groupsKey]?.[0] : null;
+                          const firstGroup2 = firstGroup(ndOrder, W);
                           if (!order.itemDescription) {
-                            const firstItem = firstGroup?.items?.[0];
-                            const name2 = firstItem?.productInfo?.name;
+                            const name2 = groupItemName(firstGroup2, W);
                             if (name2) title = name2.slice(0, 120);
                           }
                           if (!order.shippingAddress) {
-                            const addrStr = firstGroup?.deliveryAddress?.address?.addressString;
+                            const addrStr = readPath(firstGroup2, W.labels.groupAddressPath);
                             if (typeof addrStr === "string" && addrStr.trim()) address = addrStr.slice(0, 200);
                           }
                         }
@@ -2310,7 +2536,7 @@
                       }
                     }
                     if (!title) {
-                      const productEl = doc.querySelector('[data-testid="productName"]');
+                      const productEl = doc.querySelector(W.selectors.productName);
                       const t = (productEl?.textContent ?? "").trim();
                       if (t.length > 5) title = t.slice(0, 120);
                     }

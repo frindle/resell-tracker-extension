@@ -1,6 +1,6 @@
 import { captureDiag } from './diagCapture';
 import {
-  COSTCO_APP_ID, COSTCO_SIGN_IN_MESSAGE, COSTCO_TIMEOUT_MESSAGE, isCostcoUrl, judgeDeadline, judgeTab, mapOrderDetails, noDetailsMessage,
+  costcoAppId, COSTCO_SIGN_IN_MESSAGE, COSTCO_TIMEOUT_MESSAGE, isCostcoUrl, judgeDeadline, judgeTab, mapOrderDetails, noDetailsMessage,
   type CostcoOrderDetails, type CostcoOrderRow, type CostcoOutcome, type TabLook,
 } from '../lib/costcoCommand';
 import { getScrape } from '../lib/scrapeConfig';
@@ -228,7 +228,7 @@ async function readOnce(orderNumbers: readonly string[]): Promise<OrdersRead> {
     const appId = (await inPage(tabId, ((src: string) => {
       const m = new RegExp(src).exec(location.hash || '');
       return m ? m[1] : null;
-    }) as never, [S().patterns.appIdHash])) || COSTCO_APP_ID;
+    }) as never, [S().patterns.appIdHash])) || costcoAppId();
 
     const deadline = Date.now() + ordersTimeoutMs();
     const rows: CostcoOrderRow[] = [];

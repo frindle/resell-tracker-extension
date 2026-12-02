@@ -41,6 +41,15 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.0.0
+
+- **All site data comes from the tracker.** The scrape config (`/api/extension/scrape-config`, version 5) now holds every site address, selector, label, response key and pattern the scripts use: Costco's order-list query, GraphQL address and headers, date filter, sign-in, cancelled and e-mail-carrier patterns and the keys the page interceptor reads; Walmart's order and `__NEXT_DATA__` paths; Amazon's order addresses; and three new sites, `bigsky` (the tRPC procedures and fields), `cashbackmonitor` (the rate tables and store address) and `apiSpy` (which requests belong to which group site). A site change is a tracker config edit, not a release. What stays in the extension is the engine and the safety rules (see the 2.0.0 pull request for the list).
+- **Addresses from the config are checked.** A config address must be `https://` on the site's own domain, also after the order number or other value is filled in; anything else falls back to the built-in default. A config cannot point the extension at another site.
+- **Costco's page interceptor gets the config too.** It runs in the page (no extension storage there), so a small bridge script hands it the tracker's values; until they arrive it uses the built-in ones.
+- New config helpers for scripts: `url()` (checked address templates), `list()` (`|`-separated labels) and dotted paths into page data. Costco's request headers are a template list, sent in order.
+- Removed unused Costco sign-in token code (nothing called it).
+- Needs the tracker with scrape config version 5; with an older tracker the built-in defaults are used, which are the same values as before.
+
 ### 1.9.0
 
 - **Track Carrier can run as a signed plan, so site fixes stop needing releases.** Interpreter 3 adds what the FedEx / UPS lookup needs and lets any plan use it: a `pause` step (a random delay between `minMs` and `maxMs`), `optional: true` on `wait` (a timeout moves on instead of failing, so a plan can branch with `if`), and a `title` condition (a regex on the tab title, for consent and bot walls). The words, wait times and page checks now live in the tracker's `config/plans.json`; a wording change on a carrier page is a plan edit. The built-in `TRACK_CARRIER` command still works for a tracker that has not moved to the plan.

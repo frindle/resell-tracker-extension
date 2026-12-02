@@ -2,7 +2,8 @@ import { getSettings, saveSettings, savePaired } from '../lib/storage';
 import { fetchUsers } from '../lib/api';
 import { grantTrackerAccess, ensureTrackerScriptRegistered } from '../lib/tracker-script';
 import type { TrackerUser } from '../lib/types';
-import { describeScrapeStatus, SCRAPE_STATUS_KEY } from '../lib/scrapeConfig';
+import { describeScrapeStatus, getScrape, initScrapeConfig, readPath, SCRAPE_STATUS_KEY } from '../lib/scrapeConfig';
+import { firstGroup as walmartFirstGroup, groupItemName, nextDataOrder } from '../lib/walmartData';
 import { describePlanStatus, PLAN_STATUS_KEY } from '../lib/planRemote';
 import { approvalUrl, beginPairing, checkSecret, localPairingStore, PAIRING_POLL_MS, stepPairing, trackerBase } from '../lib/pairing';
 import { GROUP_LINKS_KEY, GROUP_SITES, originsForGroup, type GroupLinkSettings } from '../lib/groupLinks';
@@ -229,6 +230,8 @@ async function init() {
       }
 
       status.textContent = `Backfilling ${orders.length} orders…`;
+      await initScrapeConfig();
+      const W = getScrape('walmart');
       let filled = 0;
       let skipped = 0;
 
@@ -239,7 +242,7 @@ async function init() {
         try {
           // Amazon is passive-only: never fetch Amazon pages automatically.
           if (order.platform !== 'Walmart') { skipped++; continue; }
-          const url = order.sourceUrl ?? `https://www.walmart.com/orders/${order.orderNumber}`;
+          const url = order.sourceUrl ?? W.url('orderDetail', 'walmart.com', { orderNumber: order.orderNumber });
           const resp = await chrome.runtime.sendMessage({ type: 'FETCH_HTML', url });
           if (resp?.error || !resp?.html) { skipped++; continue; }
 
@@ -249,34 +252,29 @@ async function init() {
           let address = '';
 
           if (order.platform === 'Walmart') {
-            // Walmart embeds the full order in __NEXT_DATA__ at
-            // props.pageProps.initialData.data.order. Mirrors what the
-            // walmart content script does on detail-page fetch.
+            // Walmart embeds the full order in __NEXT_DATA__ (paths in the
+            // scrape config's walmart labels). Mirrors what the walmart
+            // content script does on detail-page fetch.
             if (!order.itemDescription || !order.shippingAddress) {
-              const nextDataEl = doc.querySelector('#__NEXT_DATA__');
+              const nextDataEl = doc.querySelector(W.selectors.nextData);
               if (nextDataEl?.textContent) {
                 try {
-                  const nd = JSON.parse(nextDataEl.textContent) as {
-                    props?: { pageProps?: { initialData?: { data?: { order?: Record<string, unknown> } } } };
-                  };
-                  const ndOrder = nd.props?.pageProps?.initialData?.data?.order;
+                  const ndOrder = nextDataOrder(JSON.parse(nextDataEl.textContent), W);
                   if (ndOrder) {
-                    const groupsKey = Object.keys(ndOrder).find(k => k.startsWith('groups_'));
-                    const firstGroup = groupsKey ? (ndOrder[groupsKey] as unknown[])?.[0] as Record<string, unknown> : null;
+                    const firstGroup = walmartFirstGroup(ndOrder, W);
                     if (!order.itemDescription) {
-                      const firstItem = (firstGroup?.items as unknown[])?.[0] as Record<string, unknown>;
-                      const name = (firstItem?.productInfo as Record<string, unknown>)?.name as string | undefined;
+                      const name = groupItemName(firstGroup, W);
                       if (name) title = name.slice(0, 120);
                     }
                     if (!order.shippingAddress) {
-                      const addrStr = ((firstGroup?.deliveryAddress as Record<string, unknown>)?.address as Record<string, unknown>)?.addressString;
+                      const addrStr = readPath(firstGroup, W.labels.groupAddressPath);
                       if (typeof addrStr === 'string' && addrStr.trim()) address = addrStr.slice(0, 200);
                     }
                   }
                 } catch { /* ignore */ }
               }
               if (!title) {
-                const productEl = doc.querySelector('[data-testid="productName"]');
+                const productEl = doc.querySelector(W.selectors.productName);
                 const t = (productEl?.textContent ?? '').trim();
                 if (t.length > 5) title = t.slice(0, 120);
               }

@@ -260,6 +260,47 @@ export function scrapeConfigIsStale(advertised: string | null | undefined): bool
 export interface ResolvedScrape extends ScrapeSite {
   /** `new RegExp(source, flags)` for a pattern; the default entry when the config's one does not compile; never throws. */
   regex(name: string, flags?: string): RegExp;
+  /**
+   * urls[name] with `vars` filled in (fillTemplate), when the result is an https address on
+   * `domain` or one of its subdomains; else the bundled default filled the same way when that
+   * one is; else ''. The domain is the caller's (code, not config), so a config edit can change
+   * a path or a host within the site but never send a request elsewhere.
+   */
+  url(name: string, domain: string, vars?: Record<string, string>): string;
+  /** labels[name] split on '|', without empty parts. */
+  list(name: string): string[];
+}
+
+/** True for an https address (placeholders allowed in path and query) whose host is `domain` or a subdomain of it. */
+export function isSiteUrl(value: string | undefined, domain: string): boolean {
+  if (!value) return false;
+  let u: URL;
+  try { u = new URL(value); } catch { return false; }
+  const host = u.hostname.toLowerCase();
+  const d = domain.toLowerCase();
+  return u.protocol === 'https:' && (host === d || host.endsWith('.' + d));
+}
+
+/**
+ * `{name}` placeholders replaced by vars[name] in one pass (values are inserted as given, so
+ * the caller encodes them); unknown placeholders are left as they are.
+ */
+export function fillTemplate(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g, (m, k: string) =>
+    Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : m);
+}
+
+/**
+ * The value at a dotted path ("a.b.0.c") inside parsed JSON, the way optional
+ * chaining reads it: undefined as soon as a step is null or undefined.
+ */
+export function readPath(value: unknown, path: string): unknown {
+  let cur: unknown = value;
+  for (const key of path.split('.')) {
+    if (cur == null) return undefined;
+    cur = (cur as Record<string, unknown>)[key];
+  }
+  return cur;
 }
 
 function compile(src: string | undefined, flags: string | undefined): RegExp | null {
@@ -285,6 +326,17 @@ export function getScrape(siteKey: string): ResolvedScrape {
     timeoutsMs: { ...def?.timeoutsMs, ...cur?.timeoutsMs },
     regex(name, flags) {
       return compile(out.patterns[name], flags) ?? compile(def?.patterns[name], flags) ?? new RegExp('(?!)', flags && flags.replace(/[uv]/g, ''));
+    },
+    url(name, domain, vars) {
+      for (const tpl of [out.urls[name], def?.urls[name]]) {
+        if (!tpl || !isSiteUrl(tpl, domain)) continue;
+        const filled = vars ? fillTemplate(tpl, vars) : tpl;
+        if (isSiteUrl(filled, domain)) return filled;
+      }
+      return '';
+    },
+    list(name) {
+      return (out.labels[name] ?? '').split('|').filter(Boolean);
     },
   };
   resolved.set(siteKey, out);

@@ -226,7 +226,7 @@ product products print pdf qr media store stores package packages delivery deliv
 
   // src/lib/scrapeConfig.default.json
   var scrapeConfig_default_default = {
-    version: 4,
+    version: 5,
     sites: {
       amazon: {
         selectors: {
@@ -243,7 +243,9 @@ product products print pdf qr media store stores package packages delivery deliv
           trackingPath: "^(?:/progress-tracker/package(?:/.*)?|/gp/your-account/ship-track|/gp/css/shiptrack/view\\.html)$"
         },
         urls: {
-          host: "www.amazon.com"
+          host: "www.amazon.com",
+          ordersStart: "https://www.amazon.com/your-orders/orders?timeFilter=last30",
+          orderDetail: "https://www.amazon.com/gp/your-account/order-details?orderID={orderNumber}"
         },
         timeoutsMs: {
           quietMs: 1500,
@@ -253,18 +255,35 @@ product products print pdf qr media store stores package packages delivery deliv
         }
       },
       costco: {
-        selectors: {},
+        selectors: {
+          dateFilter: "#Showing"
+        },
         labels: {
           refreshTokenKey: "refreshtoken",
           accessTokenKey: "accesstoken",
           msalKeyMarker: "a3a5186b",
           msalClientId: "a3a5186b-7c89-4b4c-93a8-dd604e930757",
-          msalScope: "openid profile offline_access"
+          msalScope: "openid profile offline_access",
+          appId: "4900eb1f-0c10-4bd9-99c3-c59e6c1ecebf",
+          authHeader: "costco-x-authorization",
+          clientIdHeader: "costco-x-wcs-clientid",
+          graphqlHeaders: '[["content-type","application/json-patch+json"],["costco-x-authorization","Bearer {token}"],["costco-x-wcs-clientid","{clientId}"],["costco.env","ecom"],["costco.service","restOrders"],["client-identifier","{uuid}"]]',
+          ordersQuery: "query getOnlineOrders($startDate:String!, $endDate:String!, $pageNumber:Int, $pageSize:Int, $warehouseNumber:String!) {\n  getOnlineOrders(startDate:$startDate, endDate:$endDate, pageNumber:$pageNumber, pageSize:$pageSize, warehouseNumber:$warehouseNumber) {\n    pageNumber\n    pageSize\n    totalNumberOfRecords\n    bcOrders {\n      orderHeaderId\n      orderPlacedDate: orderedDate\n      orderNumber: sourceOrderNumber\n      orderTotal\n      warehouseNumber\n      status\n      orderLineItems {\n        itemDescription\n        status\n        carrierItemCategory\n        shipment {\n          trackingNumber\n          carrierName\n        }\n      }\n    }\n  }\n}",
+          orderListKey: "getOnlineOrders",
+          orderDetailsKey: "getOrderDetails",
+          receiptsKey: "receiptsWithCounts",
+          detailOrderNumberField: "orderNumber",
+          receiptIdField: "transactionBarcode"
         },
         patterns: {
           warehouseKey: "store|warehouse|wh",
           warehouseValue: "^\\d{3,4}$",
-          appIdHash: "^#\\/app\\/([^/]+)\\/"
+          appIdHash: "^#\\/app\\/([^/]+)\\/",
+          skipStatus: "^(?:cancelled|canceled)$",
+          digitalCarrier: "^(?:electronic delivery service|email delivery|email)$",
+          notACard: "coupon|shop\\s*card|gift|cash|stored\\s*value|membership",
+          signInUrl: "signin\\.costco\\.com|\\/logon|LogonForm|\\/login",
+          dateFilterOption: "^(\\d{4})\\s+(\\w+)\\s*-\\s*(\\w+)$"
         },
         urls: {
           tokenRefresh: "https://signin.costco.com/e0714dd4-784d-46d6-a278-3e29553483eb/B2C_1A_SSO_WCS_signup_signin_209/oauth2/v2.0/token",
@@ -272,7 +291,8 @@ product products print pdf qr media store stores package packages delivery deliv
           orders: "https://www.costco.com/myaccount/",
           orderDetailHash: "#/app/{appId}/orderdetails/{orderNumber}",
           apiHost: "ecom-api.costco.com",
-          graphqlPath: "order/v1/orders/graphql"
+          graphqlPath: "order/v1/orders/graphql",
+          graphql: "https://ecom-api.costco.com/ebusiness/order/v1/orders/graphql"
         },
         timeoutsMs: {
           authWaitMs: 2e4,
@@ -283,7 +303,10 @@ product products print pdf qr media store stores package packages delivery deliv
           detailWaitMs: 2e4,
           ordersTimeoutMs: 3e5,
           detailDelayMs: 500,
-          pollMs: 500
+          pollMs: 500,
+          dateFilterWaitMs: 8e3,
+          dateFilterPollMs: 200,
+          dateFilterPauseMs: 400
         }
       },
       walmart: {
@@ -302,7 +325,12 @@ product products print pdf qr media store stores package packages delivery deliv
           deliveryPhoto: 'img[alt="Proof of delivery location"], img[src*="/delivery-photo/"]'
         },
         labels: {
-          groupsKeyPrefix: "groups_"
+          groupsKeyPrefix: "groups_",
+          nextDataOrderPath: "props.pageProps.initialData.data.order",
+          groupAddressPath: "deliveryAddress.address.addressString",
+          groupItemNamePath: "items.0.productInfo.name",
+          grandTotalPath: "priceDetails.grandTotal.value",
+          scriptMarkers: "orderDate|placedDate|totalAmount|financeTotal"
         },
         patterns: {
           cancelledOrReturned: "(?:\\b(?:cancell?ed|cancellation|returned|refunded)\\b|we had to cancel|we['\u2019]ve canceled|cancel these items|won['\u2019]t be charged|released the temporary hold)",
@@ -404,6 +432,66 @@ product products print pdf qr media store stores package packages delivery deliv
         selectors: {},
         labels: {},
         patterns: {},
+        urls: {},
+        timeoutsMs: {}
+      },
+      bigsky: {
+        selectors: {},
+        labels: {
+          scanProcedure: "scan.getScanByUser",
+          notCheckedInProcedure: "tracking.getNotCheckedInTracking",
+          batchInput: '{"0":{"json":null,"meta":{"values":["undefined"]}}}',
+          resultPath: "0.result.data.json",
+          scanTrackingField: "trackingNumber",
+          scanItemField: "itemName",
+          scanTotalField: "lineTotal",
+          scanDateField: "scanDate",
+          scanPaidField: "paymentDate",
+          notCheckedInTrackingField: "tracking"
+        },
+        patterns: {},
+        urls: {
+          main: "https://www.bigskybuyers.com/main",
+          trpc: "https://www.bigskybuyers.com/api/trpc/{procedure}?batch=1&input={input}"
+        },
+        timeoutsMs: {}
+      },
+      cashbackmonitor: {
+        selectors: {
+          sectionHeading: "h2, h3, h4, .cbm-section-title, .cbm_tab_title",
+          rateTable: "table.cbm2",
+          rateRow: "tr",
+          rateCell: "td.l",
+          portalLink: 'a[href*="/go-to/"]',
+          rate: 'span[id^="ra"]'
+        },
+        labels: {
+          cashbackHeading: "cashback",
+          portalCellIndex: "1",
+          rateCellIndex: "2"
+        },
+        patterns: {
+          storePath: "/cashback-store/([^/]+)",
+          noRate: "^(?:n/a|N/A)$",
+          slugDrop: "[^a-z0-9-]"
+        },
+        urls: {
+          store: "https://www.cashbackmonitor.com/cashback-store/{slug}/?vendor={vendor}"
+        },
+        timeoutsMs: {
+          scrapeMs: 15e3
+        }
+      },
+      apiSpy: {
+        selectors: {},
+        labels: {},
+        patterns: {
+          cardcenterUrl: "cardcenter\\.cc",
+          buyinggroupUrl: "buyinggroup\\.com|prod\\.buyinggroup\\.com",
+          bfmrUrl: "bfmr\\.com",
+          bigskyUrl: "bigskybuyers\\.com",
+          bgCommitmentWrite: "buyinggroup\\.com.*\\/v1\\/commitment\\/(edit|create|delete|update|cancel)"
+        },
         urls: {},
         timeoutsMs: {}
       }
@@ -574,6 +662,21 @@ product products print pdf qr media store stores package packages delivery deliv
     const n = Number(advertised);
     return Number.isInteger(n) && n > active.version;
   }
+  function isSiteUrl(value, domain) {
+    if (!value) return false;
+    let u;
+    try {
+      u = new URL(value);
+    } catch {
+      return false;
+    }
+    const host = u.hostname.toLowerCase();
+    const d = domain.toLowerCase();
+    return u.protocol === "https:" && (host === d || host.endsWith("." + d));
+  }
+  function fillTemplate(template, vars) {
+    return template.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g, (m, k) => Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : m);
+  }
   function compile(src, flags) {
     if (src === void 0) return null;
     try {
@@ -595,6 +698,17 @@ product products print pdf qr media store stores package packages delivery deliv
       timeoutsMs: { ...def?.timeoutsMs, ...cur?.timeoutsMs },
       regex(name2, flags) {
         return compile(out.patterns[name2], flags) ?? compile(def?.patterns[name2], flags) ?? new RegExp("(?!)", flags && flags.replace(/[uv]/g, ""));
+      },
+      url(name2, domain, vars) {
+        for (const tpl2 of [out.urls[name2], def?.urls[name2]]) {
+          if (!tpl2 || !isSiteUrl(tpl2, domain)) continue;
+          const filled = vars ? fillTemplate(tpl2, vars) : tpl2;
+          if (isSiteUrl(filled, domain)) return filled;
+        }
+        return "";
+      },
+      list(name2) {
+        return (out.labels[name2] ?? "").split("|").filter(Boolean);
       }
     };
     resolved.set(siteKey, out);
@@ -612,12 +726,12 @@ product products print pdf qr media store stores package packages delivery deliv
     } catch {
       return null;
     }
-    const S2 = getScrape("amazon");
-    if (u.protocol !== "https:" || u.hostname !== S2.urls.host) return null;
-    const p = u.pathname.replace(S2.regex("refSuffix"), "").replace(/\/+$/, "");
-    if (S2.regex("ordersPath").test(p)) return "orders";
-    if (S2.regex("detailPath").test(p)) return "detail";
-    if (S2.regex("trackingPath").test(p)) return "tracking";
+    const S3 = getScrape("amazon");
+    if (u.protocol !== "https:" || u.hostname !== S3.urls.host) return null;
+    const p = u.pathname.replace(S3.regex("refSuffix"), "").replace(/\/+$/, "");
+    if (S3.regex("ordersPath").test(p)) return "orders";
+    if (S3.regex("detailPath").test(p)) return "detail";
+    if (S3.regex("trackingPath").test(p)) return "tracking";
     return null;
   }
   function isDuplicate(seen, hash, now, windowMs = DEDUPE_WINDOW_MS) {
@@ -855,7 +969,8 @@ product products print pdf qr media store stores package packages delivery deliv
   }
 
   // src/lib/syncRun.ts
-  var START_URL = "https://www.amazon.com/your-orders/orders?timeFilter=last30";
+  var AMAZON_HOST = "www.amazon.com";
+  var startUrl = () => getScrape("amazon").url("ordersStart", AMAZON_HOST);
   var DEFAULT_MAX_PAGES = 40;
   var DEFAULT_PACE_MS = 4e3;
   function paceDelay(baseMs, rnd = Math.random) {
@@ -873,7 +988,7 @@ product products print pdf qr media store stores package packages delivery deliv
   var CLICK_MAX_ORDERS = 10;
   var MAX_TRACK_PAGES_PER_ORDER = 3;
   var digitsOf = (s) => String(s ?? "").replace(/\D/g, "") || String(s ?? "");
-  var detailUrlFor = (orderNumber) => `https://www.amazon.com/gp/your-account/order-details?orderID=${encodeURIComponent(orderNumber)}`;
+  var detailUrlFor = (orderNumber) => getScrape("amazon").url("orderDetail", AMAZON_HOST, { orderNumber: encodeURIComponent(orderNumber) });
   function visitUrlFor(v) {
     return v.url && classifyAmazonUrl(v.url) === "detail" ? v.url : detailUrlFor(v.orderNumber);
   }
@@ -977,7 +1092,7 @@ product products print pdf qr media store stores package packages delivery deliv
         const targets = /* @__PURE__ */ new Map();
         for (const v of plan?.visits ?? []) targets.set(digitsOf(v.orderNumber), v);
         if (!plan || plan.listDue) {
-          let listUrl = opts.startUrl ?? START_URL;
+          let listUrl = opts.startUrl ?? (startUrl() || null);
           const seenLists = /* @__PURE__ */ new Set();
           while (listUrl && !seenLists.has(listUrl)) {
             seenLists.add(listUrl);
@@ -5856,14 +5971,135 @@ product products print pdf qr media store stores package packages delivery deliv
     return extensionBaseUrl.startsWith("moz-extension://") ? "firefox" : "chrome";
   }
 
+  // src/lib/costcoPage.ts
+  var COSTCO_DOMAIN = "costco.com";
+  var HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$/;
+  function parseHeaderTemplate(src) {
+    if (!src) return null;
+    let raw;
+    try {
+      raw = JSON.parse(src);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > 30) return null;
+    const out = [];
+    for (const pair of raw) {
+      if (!Array.isArray(pair) || pair.length !== 2) return null;
+      const [name2, value] = pair;
+      if (typeof name2 !== "string" || typeof value !== "string" || !HEADER_NAME.test(name2) || value.length > 500 || /[\r\n]/.test(value)) return null;
+      out.push([name2, value]);
+    }
+    return out;
+  }
+  function costcoGraphqlRequest(S3) {
+    const headers = parseHeaderTemplate(S3.labels.graphqlHeaders) ?? parseHeaderTemplate(BUNDLED_SCRAPE_CONFIG.sites.costco?.labels.graphqlHeaders) ?? [];
+    return { url: S3.url("graphql", COSTCO_DOMAIN), headers };
+  }
+  function inPageCostcoGraphql(url, headers, token, clientId, body) {
+    return new Promise((resolve) => {
+      if (!url) {
+        resolve({ ok: false, status: 0, text: "no GraphQL address" });
+        return;
+      }
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      let uuid = "";
+      const fill = (v) => v.replace(/\{(token|clientId|uuid)\}/g, (_m, k) => {
+        if (k === "token") return token;
+        if (k === "clientId") return clientId;
+        if (!uuid) uuid = crypto.randomUUID();
+        return uuid;
+      });
+      for (const [name2, value] of headers) xhr.setRequestHeader(name2, fill(value));
+      xhr.onload = () => resolve({ ok: xhr.status < 400, status: xhr.status, text: xhr.responseText });
+      xhr.onerror = () => resolve({ ok: false, status: 0, text: "network error" });
+      xhr.send(body);
+    });
+  }
+  function dateFilterOptions(S3) {
+    return {
+      selector: S3.selectors.dateFilter ?? "",
+      optionPattern: S3.regex("dateFilterOption").source,
+      waitMs: S3.timeoutsMs.dateFilterWaitMs ?? 8e3,
+      pollMs: Math.max(1, S3.timeoutsMs.dateFilterPollMs ?? 200),
+      pauseMs: S3.timeoutsMs.dateFilterPauseMs ?? 400
+    };
+  }
+  async function inPageCycleDateFilter(sinceDate, o) {
+    const MONTHS = {
+      january: 0,
+      february: 1,
+      march: 2,
+      april: 3,
+      may: 4,
+      june: 5,
+      july: 6,
+      august: 7,
+      september: 8,
+      october: 9,
+      november: 10,
+      december: 11
+    };
+    const since = new Date(sinceDate);
+    let sel = null;
+    let optionRe;
+    try {
+      sel = document.querySelector(o.selector);
+      optionRe = new RegExp(o.optionPattern);
+    } catch {
+      console.log("[CST-MAIN] bad date filter config");
+      return 0;
+    }
+    if (!sel || !sel.options) {
+      console.log("[CST-MAIN] date select not found");
+      return 0;
+    }
+    let clicked = 0;
+    for (let i = 1; i < sel.options.length; i++) {
+      const text = sel.options[i].text.trim();
+      const m = text.match(optionRe);
+      if (!m) continue;
+      const year = parseInt(m[1]);
+      const endMonthIdx = MONTHS[(m[3] ?? "").toLowerCase()];
+      if (endMonthIdx === void 0) continue;
+      const periodEnd = new Date(year, endMonthIdx + 1, 0);
+      if (periodEnd < since) break;
+      const before = window.__costcoAllOrders;
+      const beforeLen = before?.length ?? 0;
+      sel.value = sel.options[i].value || text;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      console.log("[CST-MAIN] selected date period:", text);
+      clicked++;
+      await new Promise((resolve) => {
+        let waited = 0;
+        const interval = setInterval(() => {
+          waited += o.pollMs;
+          const current = window.__costcoAllOrders;
+          if ((current?.length ?? 0) > beforeLen || waited >= o.waitMs) {
+            clearInterval(interval);
+            resolve();
+          }
+        }, o.pollMs);
+      });
+      await new Promise((r) => setTimeout(r, o.pauseMs));
+    }
+    console.log("[CST-MAIN] date cycling done, clicked", clicked, "periods");
+    return clicked;
+  }
+
   // src/lib/costcoCommand.ts
+  var S = () => getScrape("costco");
   var COSTCO_SIGN_IN_MESSAGE = "Costco sign-in needed - sign in to costco.com in this browser";
   var MAX_DETAIL_ORDERS = 25;
-  var COSTCO_APP_ID = "4900eb1f-0c10-4bd9-99c3-c59e6c1ecebf";
-  var SKIP_STATUSES = /* @__PURE__ */ new Set(["cancelled", "canceled"]);
-  var DIGITAL_CARRIERS = /* @__PURE__ */ new Set(["electronic delivery service", "email delivery", "email"]);
+  var costcoAppId = () => S().labels.appId ?? "";
+  var isSkipped = (status, X = S()) => X.regex("skipStatus").test(String(status ?? "").toLowerCase());
+  var isDigitalCarrier = (carrier, X = S()) => X.regex("digitalCarrier").test(String(carrier ?? "").toLowerCase());
+  function costcoOrderUrl(orderNumber, X = S()) {
+    return X.url("orderDetail", COSTCO_DOMAIN, { orderNumber });
+  }
   function isSignInUrl(url) {
-    return /signin\.costco\.com|\/logon|LogonForm|\/login/i.test(String(url ?? ""));
+    return S().regex("signInUrl", "i").test(String(url ?? ""));
   }
   function isCostcoUrl(url) {
     return /^https:\/\/([a-z0-9-]+\.)*costco\.com(\/|$)/i.test(String(url ?? ""));
@@ -5884,9 +6120,9 @@ product products print pdf qr media store stores package packages delivery deliv
     if (!orderNumbers.length) return { action: "fail", error: "no order numbers" };
     return { action: "run", orderNumbers };
   }
-  var NOT_A_CARD = /coupon|shop\s*card|gift|cash|stored\s*value|membership/i;
   function costcoCardLast4(payments) {
-    const cards = (payments ?? []).filter((p) => p && !p.isGOMPayment && !NOT_A_CARD.test(String(p.paymentType ?? ""))).map((p) => ({ raw: String(p.cardNumber ?? ""), charged: Number(p.totalCharged) || 0 })).filter((c) => /^\d{4}$/.test(c.raw) || /^[*xX•\s-]+\d{4}$/.test(c.raw)).map((c) => ({ last4: c.raw.slice(-4), charged: c.charged }));
+    const notACard = S().regex("notACard", "i");
+    const cards = (payments ?? []).filter((p) => p && !p.isGOMPayment && !notACard.test(String(p.paymentType ?? ""))).map((p) => ({ raw: String(p.cardNumber ?? ""), charged: Number(p.totalCharged) || 0 })).filter((c) => /^\d{4}$/.test(c.raw) || /^[*xX•\s-]+\d{4}$/.test(c.raw)).map((c) => ({ last4: c.raw.slice(-4), charged: c.charged }));
     if (!cards.length) return void 0;
     cards.sort((a, b) => b.charged - a.charged);
     return cards[0].last4;
@@ -5908,11 +6144,12 @@ product products print pdf qr media store stores package packages delivery deliv
   }
   function mapOrderDetails(o) {
     if (!o || !o.orderNumber) return null;
-    if (SKIP_STATUSES.has(String(o.status ?? "").toLowerCase())) return null;
-    const lines = (o.shipToAddress ?? []).flatMap((s) => s && s.orderLineItems || []).filter((li) => !SKIP_STATUSES.has(String(li.orderStatus ?? "").toLowerCase()));
+    const X = S();
+    if (isSkipped(o.status, X)) return null;
+    const lines = (o.shipToAddress ?? []).flatMap((s) => s && s.orderLineItems || []).filter((li) => !isSkipped(li.orderStatus, X));
     const descriptions = [...new Set(lines.map((li) => String(li.itemDescription ?? "").trim()).filter(Boolean))];
     const tracking = [...new Set(
-      lines.flatMap((li) => li.shipment ?? []).filter((s) => s && s.trackingNumber && !DIGITAL_CARRIERS.has(String(s.carrierName ?? "").toLowerCase())).map((s) => String(s.trackingNumber))
+      lines.flatMap((li) => li.shipment ?? []).filter((s) => s && s.trackingNumber && !isDigitalCarrier(s.carrierName, X)).map((s) => String(s.trackingNumber))
     )];
     const row = {
       platform: "Costco",
@@ -5923,7 +6160,7 @@ product products print pdf qr media store stores package packages delivery deliv
       shippingCost: 0,
       shippingAddress: costcoShipAddress(o.shipToAddress),
       trackingNumbers: tracking,
-      sourceUrl: `https://www.costco.com/myaccount/#/app/${COSTCO_APP_ID}/orderdetails/${o.orderNumber}`
+      sourceUrl: costcoOrderUrl(String(o.orderNumber), X)
     };
     const last4 = costcoCardLast4(o.orderPayment);
     if (last4) row.paymentLast4 = last4;
@@ -5956,14 +6193,14 @@ product products print pdf qr media store stores package packages delivery deliv
   }
 
   // src/background/costcoRun.ts
-  var S = () => getScrape("costco");
-  var ordersUrl = () => S().urls.orders;
-  var readyWaitMs = () => S().timeoutsMs.readyWaitMs;
-  var syncTimeoutMs = () => S().timeoutsMs.syncTimeoutMs;
-  var detailWaitMs = () => S().timeoutsMs.detailWaitMs;
-  var ordersTimeoutMs = () => S().timeoutsMs.ordersTimeoutMs;
-  var detailDelayMs = () => S().timeoutsMs.detailDelayMs;
-  var pollMs = () => S().timeoutsMs.pollMs;
+  var S2 = () => getScrape("costco");
+  var ordersUrl = () => S2().urls.orders;
+  var readyWaitMs = () => S2().timeoutsMs.readyWaitMs;
+  var syncTimeoutMs = () => S2().timeoutsMs.syncTimeoutMs;
+  var detailWaitMs = () => S2().timeoutsMs.detailWaitMs;
+  var ordersTimeoutMs = () => S2().timeoutsMs.ordersTimeoutMs;
+  var detailDelayMs = () => S2().timeoutsMs.detailDelayMs;
+  var pollMs = () => S2().timeoutsMs.pollMs;
   var sleep7 = (ms) => new Promise((r) => setTimeout(r, ms));
   var MAIN = "MAIN";
   var active2 = false;
@@ -6128,7 +6365,7 @@ product products print pdf qr media store stores package packages delivery deliv
       const appId = await inPage(tabId, ((src) => {
         const m = new RegExp(src).exec(location.hash || "");
         return m ? m[1] : null;
-      }), [S().patterns.appIdHash]) || COSTCO_APP_ID;
+      }), [S2().patterns.appIdHash]) || costcoAppId();
       const deadline = Date.now() + ordersTimeoutMs();
       const rows = [];
       let timedOut2 = 0;
@@ -6143,7 +6380,7 @@ product products print pdf qr media store stores package packages delivery deliv
         const n = orderNumbers[i];
         await inPage(tabId, ((h) => {
           location.hash = h;
-        }), [S().urls.orderDetailHash.replace("{appId}", () => String(appId)).replace("{orderNumber}", () => n)]);
+        }), [S2().urls.orderDetailHash.replace("{appId}", () => String(appId)).replace("{orderNumber}", () => n)]);
         const found = await waitForDetails(tabId, n);
         if (found === "signed-out") return { kind: "error", message: COSTCO_SIGN_IN_MESSAGE };
         if (!found) {
@@ -6171,6 +6408,32 @@ product products print pdf qr media store stores package packages delivery deliv
       await sleep7(pollMs());
     }
     return null;
+  }
+
+  // src/lib/cbmParse.ts
+  var CBM_DOMAIN = "cashbackmonitor.com";
+  function cbmStoreUrl(merchant, S3) {
+    const slug = merchant.toLowerCase().replace(/\s+/g, "-").replace(S3.regex("slugDrop", "g"), "");
+    return S3.url("store", CBM_DOMAIN, { slug, vendor: encodeURIComponent(merchant) });
+  }
+
+  // src/lib/bigsky.ts
+  var BIGSKY_DOMAIN = "bigskybuyers.com";
+
+  // src/lib/apiSpyMatch.ts
+  var SPY_GROUPS = [
+    ["cardcenterUrl", "CC"],
+    ["buyinggroupUrl", "BG"],
+    ["bfmrUrl", "BFMR"],
+    ["bigskyUrl", "BigSky"]
+  ];
+  function classifyGroup(url) {
+    const S3 = getScrape("apiSpy");
+    for (const [pattern, group] of SPY_GROUPS) if (S3.regex(pattern, "i").test(url)) return group;
+    return null;
+  }
+  function isBgCommitmentWrite(url) {
+    return getScrape("apiSpy").regex("bgCommitmentWrite", "i").test(url);
   }
 
   // src/lib/pairing.ts
@@ -6344,9 +6607,9 @@ product products print pdf qr media store stores package packages delivery deliv
     }
   });
   var PLATFORM_CONFIG = {
-    Walmart: { host: "www.walmart.com", url: "https://www.walmart.com/orders", script: "content/walmart.js" },
-    Costco: { host: "www.costco.com", url: "https://www.costco.com/myaccount/", script: "content/costco.js" },
-    BigSkyBuyers: { host: "www.bigskybuyers.com", url: "https://www.bigskybuyers.com/main", script: "content/bigskybuyers.js" }
+    Walmart: { host: "www.walmart.com", url: () => getScrape("walmart").url("orders", "walmart.com"), script: "content/walmart.js" },
+    Costco: { host: "www.costco.com", url: () => getScrape("costco").url("orders", COSTCO_DOMAIN), script: "content/costco.js" },
+    BigSkyBuyers: { host: "www.bigskybuyers.com", url: () => getScrape("bigsky").url("main", BIGSKY_DOMAIN), script: "content/bigskybuyers.js" }
   };
   var openedScrapeTabs = /* @__PURE__ */ new Map();
   async function triggerSyncInBackground(platform, activeTabId, activeTabUrl) {
@@ -6384,7 +6647,8 @@ product products print pdf qr media store stores package packages delivery deliv
       console.log(`[BG] triggerSync: opening new tab in window ${currentWindowId ?? "(any)"}`);
       let newTab;
       try {
-        newTab = await chrome.tabs.create({ url: config.url, active: true, windowId: currentWindowId });
+        await initScrapeConfig();
+        newTab = await chrome.tabs.create({ url: config.url(), active: true, windowId: currentWindowId });
       } catch (e) {
         console.error(`[BG] triggerSync: tabs.create FAILED for ${platform}`, e);
         return;
@@ -6569,12 +6833,12 @@ product products print pdf qr media store stores package packages delivery deliv
         sendResponse(null);
         return;
       }
-      chrome.scripting.executeScript({
+      initScrapeConfig().then(() => chrome.scripting.executeScript({
         target: { tabId },
         world: "MAIN",
         func: inPageCycleDateFilter,
-        args: [message.sinceDate]
-      }).then((results) => sendResponse(results[0]?.result ?? null)).catch((e) => {
+        args: [message.sinceDate, dateFilterOptions(getScrape("costco"))]
+      })).then((results) => sendResponse(results[0]?.result ?? null)).catch((e) => {
         console.error("[BG] CYCLE_DATE_FILTER error", e);
         sendResponse(null);
       });
@@ -6609,22 +6873,6 @@ product products print pdf qr media store stores package packages delivery deliv
       }).then((results) => sendResponse(results[0]?.result ?? null)).catch(() => sendResponse(null));
       return true;
     }
-    if (message.type === "GET_MSAL_TOKEN") {
-      const tabId = sender.tab?.id;
-      if (!tabId) {
-        sendResponse(null);
-        return;
-      }
-      chrome.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        func: inPageGetMsalToken
-      }).then((results) => sendResponse(results[0]?.result ?? null)).catch((e) => {
-        console.error("[BG] GET_MSAL_TOKEN error", e);
-        sendResponse(null);
-      });
-      return true;
-    }
     if (message.type === "GET_COSTCO_AUTH") {
       const tabId = sender.tab?.id;
       if (!tabId) {
@@ -6644,11 +6892,14 @@ product products print pdf qr media store stores package packages delivery deliv
         sendResponse({ error: "no tab id" });
         return;
       }
-      chrome.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        func: inPageCostcoGraphql,
-        args: [message.token, message.clientId, message.body]
+      initScrapeConfig().then(() => {
+        const req = costcoGraphqlRequest(getScrape("costco"));
+        return chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          func: inPageCostcoGraphql,
+          args: [req.url, req.headers, message.token, message.clientId, message.body]
+        });
       }).then((results) => sendResponse(results[0]?.result ?? { error: "no result" })).catch((e) => sendResponse({ error: String(e) }));
       return true;
     }
@@ -6769,7 +7020,7 @@ product products print pdf qr media store stores package packages delivery deliv
       const status = typeof entry.status === "number" ? entry.status : 0;
       const url = typeof entry.url === "string" ? entry.url : "";
       if (status < 200 || status >= 300) return;
-      if (!/buyinggroup\.com.*\/v1\/commitment\/(edit|create|delete|update|cancel)/i.test(url)) return;
+      if (!isBgCommitmentWrite(url)) return;
       if (_commitmentSyncTimer) clearTimeout(_commitmentSyncTimer);
       _commitmentSyncTimer = setTimeout(async () => {
         _commitmentSyncTimer = null;
@@ -6828,13 +7079,6 @@ product products print pdf qr media store stores package packages delivery deliv
     } catch {
     }
   }
-  function classifyGroup(url) {
-    if (/cardcenter\.cc/i.test(url)) return "CC";
-    if (/buyinggroup\.com|prod\.buyinggroup\.com/i.test(url)) return "BG";
-    if (/bfmr\.com/i.test(url)) return "BFMR";
-    if (/bigskybuyers\.com/i.test(url)) return "BigSky";
-    return null;
-  }
   async function injectSpy(tabId) {
     await chrome.scripting.executeScript({ target: { tabId }, files: ["content/api-spy-bridge.js"] });
     await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", files: ["content/api-spy-main.js"] });
@@ -6859,133 +7103,6 @@ product products print pdf qr media store stores package packages delivery deliv
     injectSpy(tabId).catch(() => {
     });
   });
-  async function inPageGetMsalToken() {
-    const w = window;
-    const interesting = [];
-    for (const key of Object.keys(w)) {
-      if (/msal|azure|token|auth|costco.*auth|azuretoken/i.test(key)) interesting.push(key);
-    }
-    console.log("[CST-MAIN] interesting window keys:", interesting);
-    let msalInstance = null;
-    function isMsal(v) {
-      return !!v && typeof v === "object" && typeof v.getAllAccounts === "function" && typeof v.acquireTokenSilent === "function";
-    }
-    for (const key of Object.keys(w)) {
-      const v = w[key];
-      if (isMsal(v)) {
-        msalInstance = v;
-        console.log("[CST-MAIN] found MSAL at window." + key);
-        break;
-      }
-      if (v && typeof v === "object") {
-        for (const k2 of Object.keys(v)) {
-          const v2 = v[k2];
-          if (isMsal(v2)) {
-            msalInstance = v2;
-            console.log("[CST-MAIN] found MSAL at window." + key + "." + k2);
-            break;
-          }
-        }
-        if (msalInstance) break;
-      }
-    }
-    if (!msalInstance) {
-      for (const name2 of ["msalInstance", "msal", "__msal", "msalApp", "azureMsal", "authInstance", "pca"]) {
-        if (isMsal(w[name2])) {
-          msalInstance = w[name2];
-          console.log("[CST-MAIN] found MSAL at window." + name2);
-          break;
-        }
-      }
-    }
-    if (!msalInstance) {
-      console.log("[CST-MAIN] no MSAL instance found");
-      return null;
-    }
-    const accounts = msalInstance.getAllAccounts();
-    if (!accounts.length) {
-      console.log("[CST-MAIN] MSAL: no accounts");
-      return null;
-    }
-    const account = accounts[0];
-    console.log("[CST-MAIN] found account:", account.username ?? account.localAccountId);
-    try {
-      const result = await msalInstance.acquireTokenSilent({ account, scopes: ["openid", "profile"] });
-      console.log("[CST-MAIN] acquireTokenSilent ok, idToken:", !!result.idToken, "accessToken:", !!result.accessToken);
-      return result.idToken ?? result.accessToken ?? null;
-    } catch (e) {
-      console.error("[CST-MAIN] acquireTokenSilent failed", String(e));
-      return null;
-    }
-  }
-  async function inPageCycleDateFilter(sinceDate) {
-    const MONTHS = {
-      january: 0,
-      february: 1,
-      march: 2,
-      april: 3,
-      may: 4,
-      june: 5,
-      july: 6,
-      august: 7,
-      september: 8,
-      october: 9,
-      november: 10,
-      december: 11
-    };
-    const since = new Date(sinceDate);
-    const sel = document.getElementById("Showing");
-    if (!sel) {
-      console.log("[CST-MAIN] date select not found");
-      return 0;
-    }
-    let clicked = 0;
-    for (let i = 1; i < sel.options.length; i++) {
-      const text = sel.options[i].text.trim();
-      const m = text.match(/^(\d{4})\s+(\w+)\s*-\s*(\w+)$/);
-      if (!m) continue;
-      const year = parseInt(m[1]);
-      const endMonthIdx = MONTHS[m[3].toLowerCase()];
-      if (endMonthIdx === void 0) continue;
-      const periodEnd = new Date(year, endMonthIdx + 1, 0);
-      if (periodEnd < since) break;
-      const before = window.__costcoAllOrders;
-      const beforeLen = before?.length ?? 0;
-      sel.value = sel.options[i].value || text;
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
-      console.log("[CST-MAIN] selected date period:", text);
-      clicked++;
-      await new Promise((resolve) => {
-        let waited = 0;
-        const interval = setInterval(() => {
-          waited += 200;
-          const current = window.__costcoAllOrders;
-          if ((current?.length ?? 0) > beforeLen || waited >= 8e3) {
-            clearInterval(interval);
-            resolve();
-          }
-        }, 200);
-      });
-      await new Promise((r) => setTimeout(r, 400));
-    }
-    console.log("[CST-MAIN] date cycling done, clicked", clicked, "periods");
-    return clicked;
-  }
-  function inPageCostcoGraphql(token, clientId, body) {
-    return new Promise((resolve) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", "https://ecom-api.costco.com/ebusiness/order/v1/orders/graphql");
-      xhr.setRequestHeader("content-type", "application/json-patch+json");
-      xhr.setRequestHeader("costco-x-authorization", `Bearer ${token}`);
-      xhr.setRequestHeader("costco-x-wcs-clientid", clientId);
-      xhr.setRequestHeader("costco.env", "ecom");
-      xhr.setRequestHeader("costco.service", "restOrders");
-      xhr.setRequestHeader("client-identifier", crypto.randomUUID());
-      xhr.onload = () => resolve({ ok: xhr.status < 400, status: xhr.status, text: xhr.responseText });
-      xhr.onerror = () => resolve({ ok: false, status: 0, text: "network error" });
-      xhr.send(body);
-    });
-  }
   async function pollAndExecuteCommands() {
     await chrome.storage.local.set({ lastPoll: Date.now() });
     const { trackerUrl, apiKey, extensionSecret, userId } = await Promise.resolve().then(() => (init_storage(), storage_exports)).then((m) => m.getSettings());
@@ -7225,9 +7342,14 @@ product products print pdf qr media store stores package packages delivery deliv
     }
     if (!merchants.length) return { skipped: true, reason: "no merchants" };
     const results = [];
+    await initScrapeConfig();
+    const cbm = getScrape("cashbackmonitor");
     for (const merchant of merchants) {
-      const slug = merchant.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
-      const url = `https://www.cashbackmonitor.com/cashback-store/${slug}/?vendor=${encodeURIComponent(merchant)}`;
+      const url = cbmStoreUrl(merchant, cbm);
+      if (!url) {
+        results.push({ merchant, ok: false, rateCount: 0 });
+        continue;
+      }
       const result = await new Promise((resolve) => {
         let openedTabId;
         let settled = false;
@@ -7241,7 +7363,7 @@ product products print pdf qr media store stores package packages delivery deliv
           if (openedTabId) chrome.tabs.remove(openedTabId).catch(() => {
           });
           settle({ ok: false, rateCount: 0 });
-        }, 15e3);
+        }, cbm.timeoutsMs.scrapeMs);
         pendingCbmScrapes.set(merchant, (ok, rateCount) => {
           clearTimeout(timeoutId);
           settle({ ok, rateCount });

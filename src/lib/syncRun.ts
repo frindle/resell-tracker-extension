@@ -8,8 +8,12 @@
 // Amazon pages, no workarounds for blocks: if a page is a sign-in, CAPTCHA or
 // agent-block page the run stops and leaves the tab open for the user.
 import { classifyAmazonUrl, type PageResult } from './amazonCapture.ts';
+import { getScrape } from './scrapeConfig.ts';
 
-export const START_URL = 'https://www.amazon.com/your-orders/orders?timeFilter=last30';
+/** Runs only ever open www.amazon.com pages (the manifest and AMAZON_ORIGINS name only it). */
+const AMAZON_HOST = 'www.amazon.com';
+/** The order list a clicked run starts from (scrape config amazon urls.ordersStart). */
+export const startUrl = (): string => getScrape('amazon').url('ordersStart', AMAZON_HOST);
 export const DEFAULT_MAX_PAGES = 40;
 export const DEFAULT_PACE_MS = 4000;
 
@@ -43,8 +47,8 @@ export const CLICK_MAX_ORDERS = 10;
 export interface NeedItem { orderNumber: string; detailUrl?: string | null; trackUrls?: string[] }
 export const MAX_TRACK_PAGES_PER_ORDER = 3;
 const digitsOf = (s: string) => String(s ?? '').replace(/\D/g, '') || String(s ?? '');
-export const detailUrlFor = (orderNumber: string) =>
-  `https://www.amazon.com/gp/your-account/order-details?orderID=${encodeURIComponent(orderNumber)}`;
+export const detailUrlFor = (orderNumber: string): string =>
+  getScrape('amazon').url('orderDetail', AMAZON_HOST, { orderNumber: encodeURIComponent(orderNumber) });
 
 /** The stored link only when it is an https www.amazon.com order-details page; otherwise the page built from the order number. */
 export function visitUrlFor(v: Visit): string {
@@ -208,7 +212,7 @@ export function createSyncRunner(deps: RunDeps) {
       for (const v of plan?.visits ?? []) targets.set(digitsOf(v.orderNumber), v);
 
       if (!plan || plan.listDue) {
-        let listUrl: string | null = opts.startUrl ?? START_URL;
+        let listUrl: string | null = opts.startUrl ?? (startUrl() || null);
         const seenLists = new Set<string>();
         while (listUrl && !seenLists.has(listUrl)) {
           seenLists.add(listUrl);

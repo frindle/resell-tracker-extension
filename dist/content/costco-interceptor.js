@@ -13,7 +13,7 @@
   var init_scrapeConfig_default = __esm({
     "src/lib/scrapeConfig.default.json"() {
       scrapeConfig_default_default = {
-        version: 4,
+        version: 5,
         sites: {
           amazon: {
             selectors: {
@@ -30,7 +30,9 @@
               trackingPath: "^(?:/progress-tracker/package(?:/.*)?|/gp/your-account/ship-track|/gp/css/shiptrack/view\\.html)$"
             },
             urls: {
-              host: "www.amazon.com"
+              host: "www.amazon.com",
+              ordersStart: "https://www.amazon.com/your-orders/orders?timeFilter=last30",
+              orderDetail: "https://www.amazon.com/gp/your-account/order-details?orderID={orderNumber}"
             },
             timeoutsMs: {
               quietMs: 1500,
@@ -40,18 +42,35 @@
             }
           },
           costco: {
-            selectors: {},
+            selectors: {
+              dateFilter: "#Showing"
+            },
             labels: {
               refreshTokenKey: "refreshtoken",
               accessTokenKey: "accesstoken",
               msalKeyMarker: "a3a5186b",
               msalClientId: "a3a5186b-7c89-4b4c-93a8-dd604e930757",
-              msalScope: "openid profile offline_access"
+              msalScope: "openid profile offline_access",
+              appId: "4900eb1f-0c10-4bd9-99c3-c59e6c1ecebf",
+              authHeader: "costco-x-authorization",
+              clientIdHeader: "costco-x-wcs-clientid",
+              graphqlHeaders: '[["content-type","application/json-patch+json"],["costco-x-authorization","Bearer {token}"],["costco-x-wcs-clientid","{clientId}"],["costco.env","ecom"],["costco.service","restOrders"],["client-identifier","{uuid}"]]',
+              ordersQuery: "query getOnlineOrders($startDate:String!, $endDate:String!, $pageNumber:Int, $pageSize:Int, $warehouseNumber:String!) {\n  getOnlineOrders(startDate:$startDate, endDate:$endDate, pageNumber:$pageNumber, pageSize:$pageSize, warehouseNumber:$warehouseNumber) {\n    pageNumber\n    pageSize\n    totalNumberOfRecords\n    bcOrders {\n      orderHeaderId\n      orderPlacedDate: orderedDate\n      orderNumber: sourceOrderNumber\n      orderTotal\n      warehouseNumber\n      status\n      orderLineItems {\n        itemDescription\n        status\n        carrierItemCategory\n        shipment {\n          trackingNumber\n          carrierName\n        }\n      }\n    }\n  }\n}",
+              orderListKey: "getOnlineOrders",
+              orderDetailsKey: "getOrderDetails",
+              receiptsKey: "receiptsWithCounts",
+              detailOrderNumberField: "orderNumber",
+              receiptIdField: "transactionBarcode"
             },
             patterns: {
               warehouseKey: "store|warehouse|wh",
               warehouseValue: "^\\d{3,4}$",
-              appIdHash: "^#\\/app\\/([^/]+)\\/"
+              appIdHash: "^#\\/app\\/([^/]+)\\/",
+              skipStatus: "^(?:cancelled|canceled)$",
+              digitalCarrier: "^(?:electronic delivery service|email delivery|email)$",
+              notACard: "coupon|shop\\s*card|gift|cash|stored\\s*value|membership",
+              signInUrl: "signin\\.costco\\.com|\\/logon|LogonForm|\\/login",
+              dateFilterOption: "^(\\d{4})\\s+(\\w+)\\s*-\\s*(\\w+)$"
             },
             urls: {
               tokenRefresh: "https://signin.costco.com/e0714dd4-784d-46d6-a278-3e29553483eb/B2C_1A_SSO_WCS_signup_signin_209/oauth2/v2.0/token",
@@ -59,7 +78,8 @@
               orders: "https://www.costco.com/myaccount/",
               orderDetailHash: "#/app/{appId}/orderdetails/{orderNumber}",
               apiHost: "ecom-api.costco.com",
-              graphqlPath: "order/v1/orders/graphql"
+              graphqlPath: "order/v1/orders/graphql",
+              graphql: "https://ecom-api.costco.com/ebusiness/order/v1/orders/graphql"
             },
             timeoutsMs: {
               authWaitMs: 2e4,
@@ -70,7 +90,10 @@
               detailWaitMs: 2e4,
               ordersTimeoutMs: 3e5,
               detailDelayMs: 500,
-              pollMs: 500
+              pollMs: 500,
+              dateFilterWaitMs: 8e3,
+              dateFilterPollMs: 200,
+              dateFilterPauseMs: 400
             }
           },
           walmart: {
@@ -89,7 +112,12 @@
               deliveryPhoto: 'img[alt="Proof of delivery location"], img[src*="/delivery-photo/"]'
             },
             labels: {
-              groupsKeyPrefix: "groups_"
+              groupsKeyPrefix: "groups_",
+              nextDataOrderPath: "props.pageProps.initialData.data.order",
+              groupAddressPath: "deliveryAddress.address.addressString",
+              groupItemNamePath: "items.0.productInfo.name",
+              grandTotalPath: "priceDetails.grandTotal.value",
+              scriptMarkers: "orderDate|placedDate|totalAmount|financeTotal"
             },
             patterns: {
               cancelledOrReturned: "(?:\\b(?:cancell?ed|cancellation|returned|refunded)\\b|we had to cancel|we['\u2019]ve canceled|cancel these items|won['\u2019]t be charged|released the temporary hold)",
@@ -193,6 +221,66 @@
             patterns: {},
             urls: {},
             timeoutsMs: {}
+          },
+          bigsky: {
+            selectors: {},
+            labels: {
+              scanProcedure: "scan.getScanByUser",
+              notCheckedInProcedure: "tracking.getNotCheckedInTracking",
+              batchInput: '{"0":{"json":null,"meta":{"values":["undefined"]}}}',
+              resultPath: "0.result.data.json",
+              scanTrackingField: "trackingNumber",
+              scanItemField: "itemName",
+              scanTotalField: "lineTotal",
+              scanDateField: "scanDate",
+              scanPaidField: "paymentDate",
+              notCheckedInTrackingField: "tracking"
+            },
+            patterns: {},
+            urls: {
+              main: "https://www.bigskybuyers.com/main",
+              trpc: "https://www.bigskybuyers.com/api/trpc/{procedure}?batch=1&input={input}"
+            },
+            timeoutsMs: {}
+          },
+          cashbackmonitor: {
+            selectors: {
+              sectionHeading: "h2, h3, h4, .cbm-section-title, .cbm_tab_title",
+              rateTable: "table.cbm2",
+              rateRow: "tr",
+              rateCell: "td.l",
+              portalLink: 'a[href*="/go-to/"]',
+              rate: 'span[id^="ra"]'
+            },
+            labels: {
+              cashbackHeading: "cashback",
+              portalCellIndex: "1",
+              rateCellIndex: "2"
+            },
+            patterns: {
+              storePath: "/cashback-store/([^/]+)",
+              noRate: "^(?:n/a|N/A)$",
+              slugDrop: "[^a-z0-9-]"
+            },
+            urls: {
+              store: "https://www.cashbackmonitor.com/cashback-store/{slug}/?vendor={vendor}"
+            },
+            timeoutsMs: {
+              scrapeMs: 15e3
+            }
+          },
+          apiSpy: {
+            selectors: {},
+            labels: {},
+            patterns: {
+              cardcenterUrl: "cardcenter\\.cc",
+              buyinggroupUrl: "buyinggroup\\.com|prod\\.buyinggroup\\.com",
+              bfmrUrl: "bfmr\\.com",
+              bigskyUrl: "bigskybuyers\\.com",
+              bgCommitmentWrite: "buyinggroup\\.com.*\\/v1\\/commitment\\/(edit|create|delete|update|cancel)"
+            },
+            urls: {},
+            timeoutsMs: {}
           }
         }
       };
@@ -249,6 +337,21 @@
     }
     return { ok: true, config: { version, sites } };
   }
+  function isSiteUrl(value, domain) {
+    if (!value) return false;
+    let u;
+    try {
+      u = new URL(value);
+    } catch {
+      return false;
+    }
+    const host = u.hostname.toLowerCase();
+    const d = domain.toLowerCase();
+    return u.protocol === "https:" && (host === d || host.endsWith("." + d));
+  }
+  function fillTemplate(template, vars) {
+    return template.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g, (m, k) => Object.prototype.hasOwnProperty.call(vars, k) ? vars[k] : m);
+  }
   function compile(src, flags) {
     if (src === void 0) return null;
     try {
@@ -270,6 +373,17 @@
       timeoutsMs: { ...def?.timeoutsMs, ...cur?.timeoutsMs },
       regex(name, flags) {
         return compile(out.patterns[name], flags) ?? compile(def?.patterns[name], flags) ?? new RegExp("(?!)", flags && flags.replace(/[uv]/g, ""));
+      },
+      url(name, domain, vars) {
+        for (const tpl of [out.urls[name], def?.urls[name]]) {
+          if (!tpl || !isSiteUrl(tpl, domain)) continue;
+          const filled = vars ? fillTemplate(tpl, vars) : tpl;
+          if (isSiteUrl(filled, domain)) return filled;
+        }
+        return "";
+      },
+      list(name) {
+        return (out.labels[name] ?? "").split("|").filter(Boolean);
       }
     };
     resolved.set(siteKey, out);
@@ -292,13 +406,132 @@
     }
   });
 
+  // src/lib/costcoPage.ts
+  function captureConfig(S) {
+    return {
+      apiHost: S.urls.apiHost ?? "",
+      graphqlPath: S.urls.graphqlPath ?? "",
+      authHeader: (S.labels.authHeader ?? "").toLowerCase(),
+      clientIdHeader: (S.labels.clientIdHeader ?? "").toLowerCase(),
+      orderListKey: S.labels.orderListKey ?? "",
+      orderDetailsKey: S.labels.orderDetailsKey ?? "",
+      receiptsKey: S.labels.receiptsKey ?? "",
+      orderNumberField: S.labels.detailOrderNumberField ?? "",
+      receiptIdField: S.labels.receiptIdField ?? ""
+    };
+  }
+  function readCaptureConfig(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const r = raw;
+    const out = {};
+    for (const k of CAPTURE_KEYS) {
+      const v = r[k];
+      if (typeof v !== "string" || !v || v.length > 200) return null;
+      out[k] = k === "authHeader" || k === "clientIdHeader" ? v.toLowerCase() : v;
+    }
+    return out;
+  }
+  var CAPTURE_KEYS, CAPTURE_CONFIG_REQUEST, CAPTURE_CONFIG_MESSAGE;
+  var init_costcoPage = __esm({
+    "src/lib/costcoPage.ts"() {
+      "use strict";
+      init_scrapeConfig();
+      CAPTURE_KEYS = ["apiHost", "graphqlPath", "authHeader", "clientIdHeader", "orderListKey", "orderDetailsKey", "receiptsKey", "orderNumberField", "receiptIdField"];
+      CAPTURE_CONFIG_REQUEST = "__rtCostcoCaptureConfigRequest";
+      CAPTURE_CONFIG_MESSAGE = "__rtCostcoCaptureConfig";
+    }
+  });
+
+  // src/lib/costcoCapture.ts
+  function pickAuth(url, headers, cfg) {
+    if (!url.includes(cfg.apiHost)) return null;
+    const auth = headers[cfg.authHeader] ?? headers["authorization"] ?? "";
+    const clientId = headers[cfg.clientIdHeader] ?? "";
+    if (auth.startsWith("Bearer ") && clientId) return { token: auth.slice(7), clientId, allHeaders: { ...headers } };
+    return null;
+  }
+  function isGraphqlUrl(url, cfg) {
+    return url.includes(cfg.apiHost) && url.includes(cfg.graphqlPath);
+  }
+  function captureOrderDetails(w, data, cfg) {
+    try {
+      const od = data?.data?.[cfg.orderDetailsKey];
+      if (!od) return;
+      const byNumber = w.__costcoOrderDetails ?? {};
+      for (const o of Array.isArray(od) ? od : [od]) {
+        const key = String(o?.[cfg.orderNumberField] ?? "").replace(/\D/g, "");
+        if (key) byNumber[key] = o;
+      }
+      w.__costcoOrderDetails = byNumber;
+    } catch {
+    }
+  }
+  function captureOrderList(w, data, cfg, log) {
+    try {
+      const pages = data?.data?.[cfg.orderListKey];
+      if (pages == null) return;
+      w.__costcoListSeen = true;
+      if (Array.isArray(pages)) {
+        const existing = w.__costcoAllOrders ?? [];
+        for (const page of pages) existing.push(page);
+        w.__costcoAllOrders = existing;
+        log("[CST-INT] accumulated orders, total pages:", existing.length);
+      }
+    } catch {
+    }
+  }
+  function captureReceipts(w, data, cfg, log, tag) {
+    const rc = data?.data?.[cfg.receiptsKey];
+    if (!rc) return;
+    const id = cfg.receiptIdField;
+    const receipts = rc.receipts ?? [];
+    const list = w.__costcoReceiptList ?? [];
+    const details = w.__costcoReceiptDetails ?? {};
+    if (receipts.length > 1) {
+      for (const r of receipts) {
+        if (r[id] && !list.find((x) => x[id] === r[id])) list.push(r);
+      }
+      log(`[CST-INT] ${tag}accumulated receipts, total:`, list.length);
+    } else if (receipts.length === 1 && receipts[0]?.[id]) {
+      const r = receipts[0];
+      const bc = r[id];
+      const idx = list.findIndex((x) => x[id] === bc);
+      if (idx >= 0) list[idx] = r;
+      else list.push(r);
+      details[bc] = r;
+      log(`[CST-INT] ${tag}stored receipt detail for`, bc);
+    }
+    w.__costcoReceiptList = list;
+    w.__costcoReceiptDetails = details;
+  }
+  function captureGraphqlResponse(w, data, cfg, log = () => {
+  }, tag = "") {
+    captureOrderDetails(w, data, cfg);
+    captureOrderList(w, data, cfg, log);
+    captureReceipts(w, data, cfg, log, tag);
+  }
+  var init_costcoCapture = __esm({
+    "src/lib/costcoCapture.ts"() {
+      "use strict";
+    }
+  });
+
   // src/content/costco-interceptor.ts
   var require_costco_interceptor = __commonJS({
     "src/content/costco-interceptor.ts"() {
       init_scrapeConfig();
+      init_costcoPage();
+      init_costcoCapture();
       console.log("[CST-INT] interceptor script executing");
-      var API_HOST = getScrape("costco").urls.apiHost;
-      var GRAPHQL_PATH = getScrape("costco").urls.graphqlPath;
+      var cfg = captureConfig(getScrape("costco"));
+      window.addEventListener("message", (e) => {
+        if (e.source !== window || e.origin !== location.origin) return;
+        const raw = e.data && typeof e.data === "object" ? e.data[CAPTURE_CONFIG_MESSAGE] : void 0;
+        if (raw === void 0) return;
+        const next = readCaptureConfig(raw);
+        if (next) cfg = next;
+      });
+      window.postMessage({ [CAPTURE_CONFIG_REQUEST]: true }, location.origin);
       (function() {
         window.__origFetch = window.fetch.bind(window);
         console.log("[CST-INT] __origFetch saved, interceptor installed");
@@ -321,81 +554,27 @@
           return out;
         }
         function tryCapture(url, headers) {
-          if (!url.includes(API_HOST)) return;
-          const auth = headers["costco-x-authorization"] ?? headers["authorization"] ?? "";
-          const clientId = headers["costco-x-wcs-clientid"] ?? "";
+          if (!url.includes(cfg.apiHost)) return;
           console.log("[CST-INT] ecom-api \u2192", url);
           console.log("[CST-INT] all headers:", JSON.stringify(headers));
-          if (auth.startsWith("Bearer ") && clientId) {
+          const auth = pickAuth(url, headers, cfg);
+          if (auth) {
             console.log("[CST-INT] captured ecom-api auth token");
-            window.__costcoAuth = { token: auth.slice(7), clientId, allHeaders: { ...headers } };
+            window.__costcoAuth = auth;
           }
         }
-        function captureOrderDetails(data) {
-          try {
-            const od = data?.data?.getOrderDetails;
-            if (!od) return;
-            const w = window;
-            const byNumber = w.__costcoOrderDetails ?? {};
-            for (const o of Array.isArray(od) ? od : [od]) {
-              const key = String(o?.orderNumber ?? "").replace(/\D/g, "");
-              if (key) byNumber[key] = o;
-            }
-            w.__costcoOrderDetails = byNumber;
-          } catch {
-          }
-        }
-        function captureOrderList(data) {
-          try {
-            const pages = data?.data?.getOnlineOrders;
-            if (pages == null) return;
-            const w = window;
-            w.__costcoListSeen = true;
-            if (Array.isArray(pages)) {
-              const existing = w.__costcoAllOrders ?? [];
-              for (const page of pages) existing.push(page);
-              w.__costcoAllOrders = existing;
-              console.log("[CST-INT] accumulated orders, total pages:", existing.length);
-            }
-          } catch {
-          }
-        }
+        const w = window;
+        const log = (...a) => console.log(...a);
         const origFetch = window.__origFetch;
         window.fetch = async function(input, init) {
           const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
           tryCapture(url, headersToPlain(init?.headers));
           const res = await origFetch(input, init);
-          if (url.includes(API_HOST)) {
+          if (url.includes(cfg.apiHost)) {
             console.log("[CST-INT] response \u2190", url, res.status, res.ok ? "OK" : "FAIL");
-            if (res.ok && url.includes(GRAPHQL_PATH)) {
+            if (res.ok && isGraphqlUrl(url, cfg)) {
               res.clone().json().then((data) => {
-                captureOrderDetails(data);
-                captureOrderList(data);
-                const w = window;
-                const rc = data?.data?.receiptsWithCounts;
-                if (rc) {
-                  const receipts = rc.receipts ?? [];
-                  const list = w.__costcoReceiptList ?? [];
-                  const details = w.__costcoReceiptDetails ?? {};
-                  if (receipts.length > 1) {
-                    for (const r of receipts) {
-                      if (r.transactionBarcode && !list.find((x) => x.transactionBarcode === r.transactionBarcode)) {
-                        list.push(r);
-                      }
-                    }
-                    console.log("[CST-INT] fetch: accumulated receipts, total:", list.length);
-                  } else if (receipts.length === 1 && receipts[0]?.transactionBarcode) {
-                    const r = receipts[0];
-                    const bc = r.transactionBarcode;
-                    const idx = list.findIndex((x) => x.transactionBarcode === bc);
-                    if (idx >= 0) list[idx] = r;
-                    else list.push(r);
-                    details[bc] = r;
-                    console.log("[CST-INT] fetch: stored receipt detail for", bc);
-                  }
-                  w.__costcoReceiptList = list;
-                  w.__costcoReceiptDetails = details;
-                }
+                captureGraphqlResponse(w, data, cfg, log, "fetch: ");
               }).catch(() => {
               });
             }
@@ -420,39 +599,12 @@
         XMLHttpRequest.prototype.send = function(body) {
           const self = this;
           const url = self.__xhrUrl ?? "";
-          if (url.includes(API_HOST)) {
+          if (url.includes(cfg.apiHost)) {
             this.addEventListener("load", function() {
               console.log("[CST-INT] XHR response \u2190", url, this.status, this.status < 400 ? "OK" : "FAIL");
-              if (this.status < 400 && url.includes(GRAPHQL_PATH)) {
+              if (this.status < 400 && isGraphqlUrl(url, cfg)) {
                 try {
-                  const data = JSON.parse(this.responseText);
-                  const w = window;
-                  captureOrderDetails(data);
-                  captureOrderList(data);
-                  const rc = data?.data?.receiptsWithCounts;
-                  if (rc) {
-                    const receipts = rc.receipts ?? [];
-                    const list = w.__costcoReceiptList ?? [];
-                    const details = w.__costcoReceiptDetails ?? {};
-                    if (receipts.length > 1) {
-                      for (const r of receipts) {
-                        if (r.transactionBarcode && !list.find((x) => x.transactionBarcode === r.transactionBarcode)) {
-                          list.push(r);
-                        }
-                      }
-                      console.log("[CST-INT] accumulated receipts, total:", list.length);
-                    } else if (receipts.length === 1 && receipts[0]?.transactionBarcode) {
-                      const r = receipts[0];
-                      const bc = r.transactionBarcode;
-                      const idx = list.findIndex((x) => x.transactionBarcode === bc);
-                      if (idx >= 0) list[idx] = r;
-                      else list.push(r);
-                      details[bc] = r;
-                      console.log("[CST-INT] stored receipt detail for", bc);
-                    }
-                    w.__costcoReceiptList = list;
-                    w.__costcoReceiptDetails = details;
-                  }
+                  captureGraphqlResponse(w, JSON.parse(this.responseText), cfg, log);
                 } catch {
                 }
               }
