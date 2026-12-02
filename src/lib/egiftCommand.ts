@@ -82,12 +82,15 @@ export function parseEgiftPayload(raw: string | null, userId: string | undefined
   return { orderId, ...(plan ? { runner: 'plan' as const } : {}), ...(plan && p.dryRun === true ? { dryRun: true as const } : {}) };
 }
 
-/** Same rules as the tracker's parseCostcoDeliveryLink: https, exact host, no credentials, a login token. */
-export function isAllowedEgiftLink(raw: unknown): boolean {
+/**
+ * Same rules as the tracker's parseCostcoDeliveryLink: https, exact host, no credentials, a login token.
+ * `hosts`: the built-in runner uses the bundled EGIFT_HOSTS; the plan runner passes the signed plan's own hosts.
+ */
+export function isAllowedEgiftLink(raw: unknown, hosts: readonly string[] = EGIFT_HOSTS): boolean {
   if (typeof raw !== 'string') return false;
   let u: URL;
   try { u = new URL(raw); } catch { return false; }
-  return u.protocol === 'https:' && EGIFT_HOSTS.includes(u.hostname.toLowerCase()) && !u.username && !u.password && !!u.searchParams.get('login');
+  return u.protocol === 'https:' && hosts.includes(u.hostname.toLowerCase()) && !u.username && !u.password && !!u.searchParams.get('login');
 }
 
 /** Link and email from GET /api/extension/egift, or null when either is missing. */

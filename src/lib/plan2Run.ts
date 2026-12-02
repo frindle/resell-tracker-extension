@@ -4,7 +4,7 @@
 // (a value read from one site is never put in a URL or body sent to another) and the step/time caps.
 // Values read from pages live only in memory here: failure reports carry fixed words, never values.
 import {
-  PLAN2_CAPS, DEFAULT_IMAGE_BYTES, PLAN2_ENDPOINTS, INTERPRETER_VERSION, denySource, effectiveLimits2, lookupPath, sameSite, sniffFile, textDenied, urlDenied, urlOnHosts, wholeRef,
+  PLAN2_CAPS, DEFAULT_IMAGE_BYTES, INTERPRETER_VERSION, denySource, endpointPath, effectiveLimits2, lookupPath, sameSite, sniffFile, textDenied, urlDenied, urlOnHosts, wholeRef,
   type ClickSpec2, type Cond2, type ImageSpec, type PageCond, type Plan2, type ReadSpec2, type Step2,
 } from './plan2.ts';
 
@@ -327,7 +327,8 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
       case 'stop': return 'stop';
       case 'post': {
         const to = step.to as string;
-        const path = PLAN2_ENDPOINTS[to];
+        const path = endpointPath(to);
+        if (!path) return fail(step, 'bad-endpoint', 'the post target is not an endpoint name');
         let data: unknown = {};
         if (step.data !== undefined) {
           const subst = (v: unknown): unknown => {

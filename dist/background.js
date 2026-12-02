@@ -1681,7 +1681,7 @@ product products print pdf qr media store stores package packages delivery deliv
     if (p.dryRun === true && !plan) return { error: "dryRun needs the plan runner" };
     return { orderId, ...plan ? { runner: "plan" } : {}, ...plan && p.dryRun === true ? { dryRun: true } : {} };
   }
-  function isAllowedEgiftLink(raw) {
+  function isAllowedEgiftLink(raw, hosts = EGIFT_HOSTS) {
     if (typeof raw !== "string") return false;
     let u;
     try {
@@ -1689,7 +1689,7 @@ product products print pdf qr media store stores package packages delivery deliv
     } catch {
       return false;
     }
-    return u.protocol === "https:" && EGIFT_HOSTS.includes(u.hostname.toLowerCase()) && !u.username && !u.password && !!u.searchParams.get("login");
+    return u.protocol === "https:" && hosts.includes(u.hostname.toLowerCase()) && !u.username && !u.password && !!u.searchParams.get("login");
   }
   function parseEgiftInfo(body) {
     const b = body;
@@ -2825,7 +2825,7 @@ product products print pdf qr media store stores package packages delivery deliv
   };
 
   // src/lib/plan2.ts
-  var INTERPRETER_VERSION = 3;
+  var INTERPRETER_VERSION = 4;
   var STEP_NAMES = [
     "open",
     "navigate",
@@ -2868,7 +2868,16 @@ product products print pdf qr media store stores package packages delivery deliv
     fetchBody: 64 * 1024
   };
   var DEFAULT_IMAGE_BYTES = 5 * 1024 * 1024;
-  var PLAN2_ENDPOINTS = { result: "/api/extension/plan-result", egift: "/api/extension/egift" };
+  var ENDPOINT_PREFIX = "/api/extension/";
+  var ENDPOINT_ALIASES = { result: "plan-result" };
+  var ENDPOINT_DENY = ["pair", "commands", "plans", "scrape-config", "plan-result"];
+  var ENDPOINT_NAME_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+  var LEGACY_ENDPOINTS = ["result", "egift"];
+  var NAMED_ENDPOINTS_INTERPRETER = 4;
+  function endpointPath(name2) {
+    if (typeof name2 !== "string" || name2.length > 40 || !ENDPOINT_NAME_RE.test(name2) || ENDPOINT_DENY.includes(name2)) return null;
+    return `${ENDPOINT_PREFIX}${Object.prototype.hasOwnProperty.call(ENDPOINT_ALIASES, name2) ? ENDPOINT_ALIASES[name2] : name2}`;
+  }
   var BASE_DENY_WORDS = [
     "place order",
     "place your order",
@@ -2919,15 +2928,130 @@ product products print pdf qr media store stores package packages delivery deliv
   function publicHost(h) {
     return HOST_RE.test(h) && !/^\d+$/.test(h.split(".").pop() ?? "") && !LOCAL_SUFFIX.test(h) && h !== "localhost";
   }
-  function urlOnHosts(url, hosts, trackerHost) {
-    if (typeof url !== "string" || url.length > 4e3) return false;
-    try {
-      const u = new URL(url);
-      const h = u.hostname.toLowerCase();
-      return u.protocol === "https:" && !u.username && !u.password && !u.port && hosts.includes(h) && h !== trackerHost;
-    } catch {
-      return false;
-    }
+  var HOST_DENY_SUFFIXES = [
+    // where the signed plans, the tracker's code and browser extensions come from
+    "github.com",
+    "githubusercontent.com",
+    "github.io",
+    "githubassets.com",
+    "gitlab.com",
+    "bitbucket.org",
+    "chromewebstore.google.com",
+    "chrome.google.com",
+    "addons.mozilla.org",
+    "microsoftedge.microsoft.com",
+    // accounts and sign-in
+    "accounts.google.com",
+    "myaccount.google.com",
+    "passwords.google.com",
+    "takeout.google.com",
+    "admin.google.com",
+    "appleid.apple.com",
+    "account.apple.com",
+    "idmsa.apple.com",
+    "icloud.com",
+    "microsoftonline.com",
+    "live.com",
+    "account.microsoft.com",
+    "okta.com",
+    "auth0.com",
+    "duosecurity.com",
+    "onelogin.com",
+    "authy.com",
+    "id.me",
+    "login.gov",
+    // email
+    "gmail.com",
+    "mail.google.com",
+    "outlook.com",
+    "hotmail.com",
+    "office.com",
+    "office365.com",
+    "yahoo.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+    "fastmail.com",
+    "tutanota.com",
+    "tuta.com",
+    "zoho.com",
+    "gmx.com",
+    "mail.com",
+    "hey.com",
+    // password managers
+    "bitwarden.com",
+    "bitwarden.eu",
+    "1password.com",
+    "1password.ca",
+    "1password.eu",
+    "lastpass.com",
+    "dashlane.com",
+    "keepersecurity.com",
+    "nordpass.com",
+    "roboform.com",
+    "enpass.io",
+    // payments, card issuers, brokers, crypto, tax
+    "paypal.com",
+    "venmo.com",
+    "cash.app",
+    "zellepay.com",
+    "wise.com",
+    "stripe.com",
+    "squareup.com",
+    "plaid.com",
+    "affirm.com",
+    "klarna.com",
+    "afterpay.com",
+    "chase.com",
+    "wellsfargo.com",
+    "citi.com",
+    "capitalone.com",
+    "americanexpress.com",
+    "discover.com",
+    "synchrony.com",
+    "barclaysus.com",
+    "usaa.com",
+    "navyfederal.org",
+    "ally.com",
+    "sofi.com",
+    "chime.com",
+    "schwab.com",
+    "fidelity.com",
+    "vanguard.com",
+    "etrade.com",
+    "robinhood.com",
+    "coinbase.com",
+    "binance.com",
+    "kraken.com",
+    "gemini.com",
+    "intuit.com"
+  ];
+  var HOST_DENY_LABELS = [
+    "login",
+    "signin",
+    "signon",
+    "sso",
+    "auth",
+    "oauth",
+    "idp",
+    "accounts",
+    "mail",
+    "webmail",
+    "passwords",
+    "vault",
+    "wallet",
+    "pay",
+    "payments",
+    "checkout",
+    "banking",
+    "gov",
+    "mil"
+  ];
+  var HOST_DENY_WORDS = /bank|creditunion|paypal/;
+  function hostDenied(h) {
+    const host = h.toLowerCase();
+    if (HOST_DENY_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`))) return true;
+    return host.split(".").some((l) => HOST_DENY_LABELS.includes(l) || HOST_DENY_WORDS.test(l));
   }
   function sameSite(a, b) {
     const site = (h) => {
@@ -2936,6 +3060,19 @@ product products print pdf qr media store stores package packages delivery deliv
       return p.slice(-n).join(".");
     };
     return site(a) === site(b);
+  }
+  function onTrackerSite(h, trackerHost) {
+    return !!trackerHost && (h.toLowerCase() === trackerHost.toLowerCase() || sameSite(h, trackerHost));
+  }
+  function urlOnHosts(url, hosts, trackerHost) {
+    if (typeof url !== "string" || url.length > 4e3) return false;
+    try {
+      const u = new URL(url);
+      const h = u.hostname.toLowerCase();
+      return u.protocol === "https:" && !u.username && !u.password && !u.port && hosts.includes(h) && !hostDenied(h) && !onTrackerSite(h, trackerHost);
+    } catch {
+      return false;
+    }
   }
   var REF_RE = /\{([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\}/g;
   function refsOf(s) {
@@ -3312,7 +3449,8 @@ product products print pdf qr media store stores package packages delivery deliv
       case "post": {
         onlyKeys(raw, ["id", "do", "to", "data", "files", "else"], w);
         const to = str(raw.to, `${w}.to`, 48);
-        if (!Object.prototype.hasOwnProperty.call(PLAN2_ENDPOINTS, to)) bad(`${w}.to "${to}" is not a known endpoint`);
+        if (!endpointPath(to)) bad(`${w}.to "${to}" is not an endpoint name`);
+        ctx.posts.add(to);
         if ("data" in raw) jsonTpl(raw.data, `${w}.data`, ctx, 0);
         if ("files" in raw) {
           if (to !== "result") bad(`${w}.files only go to result`);
@@ -3429,7 +3567,10 @@ product products print pdf qr media store stores package packages delivery deliv
     if (raw.format !== 2) bad("format must be 2");
     if (!Array.isArray(raw.hosts) || !raw.hosts.length || raw.hosts.length > 8) bad("hosts must be 1..8 hostnames");
     const hosts = raw.hosts.map((h) => str(h, "host", 253).toLowerCase());
-    for (const h of hosts) if (!publicHost(h)) bad(`host "${h}" is not a public hostname`);
+    for (const h of hosts) {
+      if (!publicHost(h)) bad(`host "${h}" is not a public hostname`);
+      if (hostDenied(h)) bad(`host "${h}" is on the bundled denylist`);
+    }
     if (!isObj(raw.inputs) || Object.keys(raw.inputs).length > 12) bad("inputs must be an object of up to 12");
     const inputs = /* @__PURE__ */ new Set();
     for (const [k, spec] of Object.entries(raw.inputs)) {
@@ -3453,8 +3594,10 @@ product products print pdf qr media store stores package packages delivery deliv
       for (const k of ["steps", "runMs", "tabs"]) if (k in l) int(l[k], `limits.${k}`, 1, PLAN2_CAPS[k]);
     }
     if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
-    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0 };
+    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0, posts: /* @__PURE__ */ new Set() };
     for (const s of raw.steps) step(s, ctx, { each: 0, loop: 0 });
+    const named = [...ctx.posts].find((e) => !LEGACY_ENDPOINTS.includes(e));
+    if (named && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= NAMED_ENDPOINTS_INTERPRETER)) bad(`a post to "${named}" needs minInterpreter ${NAMED_ENDPOINTS_INTERPRETER} or higher`);
   }
   function validatePlan2(raw) {
     try {
@@ -3486,8 +3629,6 @@ product products print pdf qr media store stores package packages delivery deliv
 
   // src/lib/stepPlan.ts
   var PLAN_CAPS = { steps: 600, repeat: 100, runMs: 12e5, tabs: 4 };
-  var PLAN_HOST_ALLOWLIST = EGIFT_HOSTS;
-  var PLAN_ENDPOINTS = { egift: "/api/extension/egift" };
   var PLAN_INPUTS = ["link", "email", "orderId"];
   var VALUE_INPUTS = ["link", "email"];
   var CLICK_DENY_SOURCE = "\\b(?:cancel|delete|remove|place\\s+order|buy|pay|return|sign\\s*out)";
@@ -3704,7 +3845,7 @@ product products print pdf qr media store stores package packages delivery deliv
       case "post": {
         onlyKeys2(raw, ["id", "do", "to", "body", "else"], w);
         const to = str2(raw.to, `${w}.to`, 48);
-        if (!Object.prototype.hasOwnProperty.call(PLAN_ENDPOINTS, to)) bad2(`${w}.to "${to}" is not a known endpoint`);
+        if (!endpointPath(to)) bad2(`${w}.to "${to}" is not an endpoint name`);
         if (!isObj2(raw.body) || Object.keys(raw.body).length > 12) bad2(`${w}.body must be an object`);
         for (const [k, v] of Object.entries(raw.body)) {
           if (!ID_RE2.test(k)) bad2(`${w}.body: bad key "${k}"`);
@@ -3757,7 +3898,10 @@ product products print pdf qr media store stores package packages delivery deliv
     onlyKeys2(raw, ["hosts", "inputs", "limits", "timing", "page", "patterns", "steps"], "plan");
     if (!Array.isArray(raw.hosts) || !raw.hosts.length || raw.hosts.length > 8) bad2("hosts must be 1..8 hostnames");
     const hosts = raw.hosts.map((h) => str2(h, "host", 253).toLowerCase());
-    for (const h of hosts) if (!PLAN_HOST_ALLOWLIST.includes(h)) bad2(`host "${h}" is outside the bundled allowlist`);
+    for (const h of hosts) {
+      if (!publicHost(h)) bad2(`host "${h}" is not a public hostname`);
+      if (hostDenied(h)) bad2(`host "${h}" is on the bundled denylist`);
+    }
     if (!Array.isArray(raw.inputs) || raw.inputs.some((i) => !PLAN_INPUTS.includes(i))) bad2("inputs must be from link, email, orderId");
     const inputs = raw.inputs;
     if ("limits" in raw) {
@@ -3904,7 +4048,8 @@ product products print pdf qr media store stores package packages delivery deliv
   function hostOk(url, hosts) {
     try {
       const u = new URL(url);
-      return u.protocol === "https:" && !u.username && !u.password && hosts.includes(u.hostname.toLowerCase());
+      const h = u.hostname.toLowerCase();
+      return u.protocol === "https:" && !u.username && !u.password && hosts.includes(h) && !hostDenied(h);
     } catch {
       return false;
     }
@@ -4127,8 +4272,9 @@ product products print pdf qr media store stores package packages delivery deliv
             body = b;
           }
           let ok = false;
+          const path = endpointPath(step3.to);
           try {
-            ok = await driver.post(PLAN_ENDPOINTS[step3.to], body);
+            ok = !!path && await driver.post(path, body);
           } catch {
             ok = false;
           }
@@ -4654,7 +4800,13 @@ product products print pdf qr media store stores package packages delivery deliv
       if (!res.ok) return fail(`info-http-${res.status}`);
       const info = parseEgiftInfo(await res.json().catch(() => null));
       if (!info) return fail("no-link");
-      if (!isAllowedEgiftLink(info.link)) return fail("link-rejected");
+      let trackerHost = "";
+      try {
+        trackerHost = new URL(base).hostname.toLowerCase();
+      } catch {
+      }
+      if (plan.hosts.some((h) => onTrackerSite(h, trackerHost))) return fail("link-rejected");
+      if (!isAllowedEgiftLink(info.link, plan.hosts)) return fail("link-rejected");
       const driver = chromeDriver(base, headers, plan.hosts, doFetch);
       return await runPlan(PLAN_NAME, plan, bundled.version, driver, { link: info.link, email: info.email, orderId }, opts);
     } finally {
@@ -5724,7 +5876,8 @@ product products print pdf qr media store stores package packages delivery deliv
           return "stop";
         case "post": {
           const to = step3.to;
-          const path = PLAN2_ENDPOINTS[to];
+          const path = endpointPath(to);
+          if (!path) return fail(step3, "bad-endpoint", "the post target is not an endpoint name");
           let data = {};
           if (step3.data !== void 0) {
             const subst = (v) => {

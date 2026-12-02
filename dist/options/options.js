@@ -1182,27 +1182,36 @@
     }
   });
 
-  // src/lib/egiftCommand.ts
-  var import_browser_polyfill_min7, EGIFT_HOSTS, BOT_HOLD_MS;
-  var init_egiftCommand = __esm({
-    "src/lib/egiftCommand.ts"() {
-      "use strict";
-      import_browser_polyfill_min7 = __toESM(require_browser_polyfill_min(), 1);
-      EGIFT_HOSTS = ["www.memberedelivery.com"];
-      BOT_HOLD_MS = 10 * 6e4;
-    }
-  });
-
   // src/lib/plan2.ts
+  function endpointPath(name2) {
+    if (typeof name2 !== "string" || name2.length > 40 || !ENDPOINT_NAME_RE.test(name2) || ENDPOINT_DENY.includes(name2)) return null;
+    return `${ENDPOINT_PREFIX}${Object.prototype.hasOwnProperty.call(ENDPOINT_ALIASES, name2) ? ENDPOINT_ALIASES[name2] : name2}`;
+  }
   function publicHost(h) {
     return HOST_RE.test(h) && !/^\d+$/.test(h.split(".").pop() ?? "") && !LOCAL_SUFFIX.test(h) && h !== "localhost";
+  }
+  function hostDenied(h) {
+    const host = h.toLowerCase();
+    if (HOST_DENY_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`))) return true;
+    return host.split(".").some((l) => HOST_DENY_LABELS.includes(l) || HOST_DENY_WORDS.test(l));
+  }
+  function sameSite(a, b) {
+    const site = (h) => {
+      const p = h.toLowerCase().split(".");
+      const n = p.length >= 3 && p[p.length - 1].length === 2 && p[p.length - 2].length <= 3 ? 3 : 2;
+      return p.slice(-n).join(".");
+    };
+    return site(a) === site(b);
+  }
+  function onTrackerSite(h, trackerHost) {
+    return !!trackerHost && (h.toLowerCase() === trackerHost.toLowerCase() || sameSite(h, trackerHost));
   }
   function urlOnHosts(url, hosts, trackerHost) {
     if (typeof url !== "string" || url.length > 4e3) return false;
     try {
       const u = new URL(url);
       const h = u.hostname.toLowerCase();
-      return u.protocol === "https:" && !u.username && !u.password && !u.port && hosts.includes(h) && h !== trackerHost;
+      return u.protocol === "https:" && !u.username && !u.password && !u.port && hosts.includes(h) && !hostDenied(h) && !onTrackerSite(h, trackerHost);
     } catch {
       return false;
     }
@@ -1501,7 +1510,8 @@
       case "post": {
         onlyKeys(raw, ["id", "do", "to", "data", "files", "else"], w);
         const to = str(raw.to, `${w}.to`, 48);
-        if (!Object.prototype.hasOwnProperty.call(PLAN2_ENDPOINTS, to)) bad(`${w}.to "${to}" is not a known endpoint`);
+        if (!endpointPath(to)) bad(`${w}.to "${to}" is not an endpoint name`);
+        ctx.posts.add(to);
         if ("data" in raw) jsonTpl(raw.data, `${w}.data`, ctx, 0);
         if ("files" in raw) {
           if (to !== "result") bad(`${w}.files only go to result`);
@@ -1618,7 +1628,10 @@
     if (raw.format !== 2) bad("format must be 2");
     if (!Array.isArray(raw.hosts) || !raw.hosts.length || raw.hosts.length > 8) bad("hosts must be 1..8 hostnames");
     const hosts = raw.hosts.map((h) => str(h, "host", 253).toLowerCase());
-    for (const h of hosts) if (!publicHost(h)) bad(`host "${h}" is not a public hostname`);
+    for (const h of hosts) {
+      if (!publicHost(h)) bad(`host "${h}" is not a public hostname`);
+      if (hostDenied(h)) bad(`host "${h}" is on the bundled denylist`);
+    }
     if (!isObj(raw.inputs) || Object.keys(raw.inputs).length > 12) bad("inputs must be an object of up to 12");
     const inputs = /* @__PURE__ */ new Set();
     for (const [k, spec] of Object.entries(raw.inputs)) {
@@ -1642,8 +1655,10 @@
       for (const k of ["steps", "runMs", "tabs"]) if (k in l) int(l[k], `limits.${k}`, 1, PLAN2_CAPS[k]);
     }
     if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
-    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0 };
+    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0, posts: /* @__PURE__ */ new Set() };
     for (const s of raw.steps) step(s, ctx, { each: 0, loop: 0 });
+    const named = [...ctx.posts].find((e) => !LEGACY_ENDPOINTS.includes(e));
+    if (named && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= NAMED_ENDPOINTS_INTERPRETER)) bad(`a post to "${named}" needs minInterpreter ${NAMED_ENDPOINTS_INTERPRETER} or higher`);
   }
   function validatePlan2(raw) {
     try {
@@ -1654,12 +1669,12 @@
       return { ok: false, reason: "plan could not be checked" };
     }
   }
-  var import_browser_polyfill_min8, INTERPRETER_VERSION, STEP_NAMES, CAPABILITIES, PLAN2_CAPS, DEFAULT_IMAGE_BYTES, PLAN2_ENDPOINTS, HOST_RE, LOCAL_SUFFIX, REF_RE, Bad, bad, MAX_STR, MAX_RX, ID_RE, NAME_RE2, CODE_RE, ATTRS, KEYS, FORMATS;
+  var import_browser_polyfill_min7, INTERPRETER_VERSION, STEP_NAMES, CAPABILITIES, PLAN2_CAPS, DEFAULT_IMAGE_BYTES, ENDPOINT_PREFIX, ENDPOINT_ALIASES, ENDPOINT_DENY, ENDPOINT_NAME_RE, LEGACY_ENDPOINTS, NAMED_ENDPOINTS_INTERPRETER, HOST_RE, LOCAL_SUFFIX, HOST_DENY_SUFFIXES, HOST_DENY_LABELS, HOST_DENY_WORDS, REF_RE, Bad, bad, MAX_STR, MAX_RX, ID_RE, NAME_RE2, CODE_RE, ATTRS, KEYS, FORMATS;
   var init_plan2 = __esm({
     "src/lib/plan2.ts"() {
       "use strict";
-      import_browser_polyfill_min8 = __toESM(require_browser_polyfill_min(), 1);
-      INTERPRETER_VERSION = 3;
+      import_browser_polyfill_min7 = __toESM(require_browser_polyfill_min(), 1);
+      INTERPRETER_VERSION = 4;
       STEP_NAMES = [
         "open",
         "navigate",
@@ -1702,9 +1717,134 @@
         fetchBody: 64 * 1024
       };
       DEFAULT_IMAGE_BYTES = 5 * 1024 * 1024;
-      PLAN2_ENDPOINTS = { result: "/api/extension/plan-result", egift: "/api/extension/egift" };
+      ENDPOINT_PREFIX = "/api/extension/";
+      ENDPOINT_ALIASES = { result: "plan-result" };
+      ENDPOINT_DENY = ["pair", "commands", "plans", "scrape-config", "plan-result"];
+      ENDPOINT_NAME_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+      LEGACY_ENDPOINTS = ["result", "egift"];
+      NAMED_ENDPOINTS_INTERPRETER = 4;
       HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
       LOCAL_SUFFIX = /\.(local|localhost|internal|lan|home|home\.arpa|corp|intranet)$/;
+      HOST_DENY_SUFFIXES = [
+        // where the signed plans, the tracker's code and browser extensions come from
+        "github.com",
+        "githubusercontent.com",
+        "github.io",
+        "githubassets.com",
+        "gitlab.com",
+        "bitbucket.org",
+        "chromewebstore.google.com",
+        "chrome.google.com",
+        "addons.mozilla.org",
+        "microsoftedge.microsoft.com",
+        // accounts and sign-in
+        "accounts.google.com",
+        "myaccount.google.com",
+        "passwords.google.com",
+        "takeout.google.com",
+        "admin.google.com",
+        "appleid.apple.com",
+        "account.apple.com",
+        "idmsa.apple.com",
+        "icloud.com",
+        "microsoftonline.com",
+        "live.com",
+        "account.microsoft.com",
+        "okta.com",
+        "auth0.com",
+        "duosecurity.com",
+        "onelogin.com",
+        "authy.com",
+        "id.me",
+        "login.gov",
+        // email
+        "gmail.com",
+        "mail.google.com",
+        "outlook.com",
+        "hotmail.com",
+        "office.com",
+        "office365.com",
+        "yahoo.com",
+        "aol.com",
+        "proton.me",
+        "protonmail.com",
+        "fastmail.com",
+        "tutanota.com",
+        "tuta.com",
+        "zoho.com",
+        "gmx.com",
+        "mail.com",
+        "hey.com",
+        // password managers
+        "bitwarden.com",
+        "bitwarden.eu",
+        "1password.com",
+        "1password.ca",
+        "1password.eu",
+        "lastpass.com",
+        "dashlane.com",
+        "keepersecurity.com",
+        "nordpass.com",
+        "roboform.com",
+        "enpass.io",
+        // payments, card issuers, brokers, crypto, tax
+        "paypal.com",
+        "venmo.com",
+        "cash.app",
+        "zellepay.com",
+        "wise.com",
+        "stripe.com",
+        "squareup.com",
+        "plaid.com",
+        "affirm.com",
+        "klarna.com",
+        "afterpay.com",
+        "chase.com",
+        "wellsfargo.com",
+        "citi.com",
+        "capitalone.com",
+        "americanexpress.com",
+        "discover.com",
+        "synchrony.com",
+        "barclaysus.com",
+        "usaa.com",
+        "navyfederal.org",
+        "ally.com",
+        "sofi.com",
+        "chime.com",
+        "schwab.com",
+        "fidelity.com",
+        "vanguard.com",
+        "etrade.com",
+        "robinhood.com",
+        "coinbase.com",
+        "binance.com",
+        "kraken.com",
+        "gemini.com",
+        "intuit.com"
+      ];
+      HOST_DENY_LABELS = [
+        "login",
+        "signin",
+        "signon",
+        "sso",
+        "auth",
+        "oauth",
+        "idp",
+        "accounts",
+        "mail",
+        "webmail",
+        "passwords",
+        "vault",
+        "wallet",
+        "pay",
+        "payments",
+        "checkout",
+        "banking",
+        "gov",
+        "mil"
+      ];
+      HOST_DENY_WORDS = /bank|creditunion|paypal/;
       REF_RE = /\{([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\}/g;
       Bad = class extends Error {
       };
@@ -1908,7 +2048,7 @@
       case "post": {
         onlyKeys2(raw, ["id", "do", "to", "body", "else"], w);
         const to = str2(raw.to, `${w}.to`, 48);
-        if (!Object.prototype.hasOwnProperty.call(PLAN_ENDPOINTS, to)) bad2(`${w}.to "${to}" is not a known endpoint`);
+        if (!endpointPath(to)) bad2(`${w}.to "${to}" is not an endpoint name`);
         if (!isObj2(raw.body) || Object.keys(raw.body).length > 12) bad2(`${w}.body must be an object`);
         for (const [k, v] of Object.entries(raw.body)) {
           if (!ID_RE2.test(k)) bad2(`${w}.body: bad key "${k}"`);
@@ -1961,7 +2101,10 @@
     onlyKeys2(raw, ["hosts", "inputs", "limits", "timing", "page", "patterns", "steps"], "plan");
     if (!Array.isArray(raw.hosts) || !raw.hosts.length || raw.hosts.length > 8) bad2("hosts must be 1..8 hostnames");
     const hosts = raw.hosts.map((h) => str2(h, "host", 253).toLowerCase());
-    for (const h of hosts) if (!PLAN_HOST_ALLOWLIST.includes(h)) bad2(`host "${h}" is outside the bundled allowlist`);
+    for (const h of hosts) {
+      if (!publicHost(h)) bad2(`host "${h}" is not a public hostname`);
+      if (hostDenied(h)) bad2(`host "${h}" is on the bundled denylist`);
+    }
     if (!Array.isArray(raw.inputs) || raw.inputs.some((i) => !PLAN_INPUTS.includes(i))) bad2("inputs must be from link, email, orderId");
     const inputs = raw.inputs;
     if ("limits" in raw) {
@@ -2046,17 +2189,14 @@
     }
     return { ok: true, file: { version: raw.version, plans, plans2, unavailable, ...commands ? { commands } : {} } };
   }
-  var import_browser_polyfill_min9, PLAN_CAPS, PLAN_HOST_ALLOWLIST, PLAN_ENDPOINTS, PLAN_INPUTS, VALUE_INPUTS, PLAN_FAILURE_CODES, ID_RE2, MAX_STR2, MAX_RX2, MAX_MS2, OPENED, Bad2, bad2, bundledCheck2, BUNDLED_PLANS, BUNDLED_PLANS_ERROR;
+  var import_browser_polyfill_min8, PLAN_CAPS, PLAN_INPUTS, VALUE_INPUTS, PLAN_FAILURE_CODES, ID_RE2, MAX_STR2, MAX_RX2, MAX_MS2, OPENED, Bad2, bad2, bundledCheck2, BUNDLED_PLANS, BUNDLED_PLANS_ERROR;
   var init_stepPlan = __esm({
     "src/lib/stepPlan.ts"() {
       "use strict";
-      import_browser_polyfill_min9 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min8 = __toESM(require_browser_polyfill_min(), 1);
       init_plans_default();
-      init_egiftCommand();
       init_plan2();
       PLAN_CAPS = { steps: 600, repeat: 100, runMs: 12e5, tabs: 4 };
-      PLAN_HOST_ALLOWLIST = EGIFT_HOSTS;
-      PLAN_ENDPOINTS = { egift: "/api/extension/egift" };
       PLAN_INPUTS = ["link", "email", "orderId"];
       VALUE_INPUTS = ["link", "email"];
       PLAN_FAILURE_CODES = [
@@ -2090,11 +2230,11 @@
   });
 
   // src/lib/planKey.ts
-  var import_browser_polyfill_min10;
+  var import_browser_polyfill_min9;
   var init_planKey = __esm({
     "src/lib/planKey.ts"() {
       "use strict";
-      import_browser_polyfill_min10 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min9 = __toESM(require_browser_polyfill_min(), 1);
     }
   });
 
@@ -2103,11 +2243,11 @@
     const x = s ?? { source: "bundled", version: BUNDLED_PLANS?.version ?? 0, code: "no-tracker" };
     return `Plans v${x.version} (${x.source}, ${x.code})`;
   }
-  var import_browser_polyfill_min11, NEGOTIATION_QUERY, PLAN_STATUS_KEY;
+  var import_browser_polyfill_min10, NEGOTIATION_QUERY, PLAN_STATUS_KEY;
   var init_planRemote = __esm({
     "src/lib/planRemote.ts"() {
       "use strict";
-      import_browser_polyfill_min11 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min10 = __toESM(require_browser_polyfill_min(), 1);
       init_stepPlan();
       init_planKey();
       init_plan2();
@@ -2198,11 +2338,11 @@
       }
     };
   }
-  var import_browser_polyfill_min12, PAIRING_KEY, PAIRING_TTL_MS, PAIRING_POLL_MS;
+  var import_browser_polyfill_min11, PAIRING_KEY, PAIRING_TTL_MS, PAIRING_POLL_MS;
   var init_pairing = __esm({
     "src/lib/pairing.ts"() {
       "use strict";
-      import_browser_polyfill_min12 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min11 = __toESM(require_browser_polyfill_min(), 1);
       PAIRING_KEY = "pendingPairing";
       PAIRING_TTL_MS = 9.5 * 6e4;
       PAIRING_POLL_MS = 2e3;
@@ -2210,11 +2350,11 @@
   });
 
   // src/lib/scrubLink.ts
-  var import_browser_polyfill_min13;
+  var import_browser_polyfill_min12;
   var init_scrubLink = __esm({
     "src/lib/scrubLink.ts"() {
       "use strict";
-      import_browser_polyfill_min13 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min12 = __toESM(require_browser_polyfill_min(), 1);
     }
   });
 
@@ -2225,11 +2365,11 @@
   function originsForGroup(site) {
     return [`https://*.${site.domain}/*`, `https://${site.domain}/*`];
   }
-  var import_browser_polyfill_min14, GROUP_SITES, GROUP_LINKS_KEY;
+  var import_browser_polyfill_min13, GROUP_SITES, GROUP_LINKS_KEY;
   var init_groupLinks = __esm({
     "src/lib/groupLinks.ts"() {
       "use strict";
-      import_browser_polyfill_min14 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min13 = __toESM(require_browser_polyfill_min(), 1);
       init_scrubLink();
       GROUP_SITES = [
         { key: "bfmr", label: "BFMR", domain: "bfmr.com" },
@@ -2262,11 +2402,11 @@
       });
     }
   }
-  var import_browser_polyfill_min15, idFor;
+  var import_browser_polyfill_min14, idFor;
   var init_groupLinkScripts = __esm({
     "src/lib/groupLinkScripts.ts"() {
       "use strict";
-      import_browser_polyfill_min15 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min14 = __toESM(require_browser_polyfill_min(), 1);
       init_groupLinks();
       idFor = (s) => `group-links-${s.key}`;
     }
@@ -2276,18 +2416,18 @@
   function extensionBrowser(extensionBaseUrl) {
     return extensionBaseUrl.startsWith("moz-extension://") ? "firefox" : "chrome";
   }
-  var import_browser_polyfill_min16;
+  var import_browser_polyfill_min15;
   var init_browserTarget = __esm({
     "src/lib/browserTarget.ts"() {
       "use strict";
-      import_browser_polyfill_min16 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min15 = __toESM(require_browser_polyfill_min(), 1);
     }
   });
 
   // src/options/options.ts
   var require_options = __commonJS({
     "src/options/options.ts"() {
-      var import_browser_polyfill_min17 = __toESM(require_browser_polyfill_min());
+      var import_browser_polyfill_min16 = __toESM(require_browser_polyfill_min());
       init_storage();
       init_api();
       init_tracker_script();

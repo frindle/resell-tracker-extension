@@ -48,6 +48,9 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 - **Costco's page interceptor gets the config too.** It runs in the page (no extension storage there), so a small bridge script hands it the tracker's values; until they arrive it uses the built-in ones.
 - New config helpers for scripts: `url()` (checked address templates), `list()` (`|`-separated labels) and dotted paths into page data. Costco's request headers are a template list, sent in order.
 - Removed unused Costco sign-in token code (nothing called it).
+- **Plan hosts and endpoints come from the signed plan file.** The bundled host allowlist and endpoint tables are gone: a plan's `hosts` and the endpoint names its `post` steps use are plan data, covered by the signature, for both plan formats. A new merchant host or a new tracker endpoint is a tracker pull request, signed automatically when it merges (see `docs/step-plans.md`, "Signed on merge"), not a release.
+- **What stays in the extension is the safety code.** A bundled host denylist no plan can lift (GitHub and the extension stores, account and sign-in hosts, email, password managers, payment providers, card issuers, brokers, and any host with a label such as `login`, `mail`, `pay`, or one containing `bank`); the tracker's own host and site are refused when a plan runs; a `post` can only reach `/api/extension/<name>`, one segment, and never the control endpoints (`pair`, `commands`, `plans`, `scrape-config`); the click and fill deny rules and the caps are unchanged.
+- Interpreter version 4. A plan that posts to an endpoint other than `result` or `egift` must say `minInterpreter: 4`, so an older extension reports "too old" for that plan and keeps running the rest.
 - Needs the tracker with scrape config version 5; with an older tracker the built-in defaults are used, which are the same values as before.
 
 ### 1.9.0

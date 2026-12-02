@@ -32,7 +32,7 @@ one ran: `runner: "plan v7"` or `"builtin"`.
   "version": 1,
   "plans": {
     "costcoEgift": {
-      "hosts": ["www.memberedelivery.com"],        // must be within the bundled allowlist
+      "hosts": ["www.memberedelivery.com"],        // the plan's own; never a host on the bundled denylist
       "inputs": ["link", "email"],                  // what the command payload provides
       "limits": { "steps": 400, "runMs": 300000 },  // capped again by the extension
       "steps": [
@@ -67,13 +67,13 @@ The `costcoEgift` scrape-config site moves into the plan, so a plan is self-cont
 
 | Step | Does | Notes |
 |---|---|---|
-| `open` | Opens a background tab on `url` | URL from an input only; its host must pass the allowlist |
+| `open` | Opens a background tab on `url` | URL from an input only; its host must be one the plan lists |
 | `wait` | Polls until one of `any[].when` holds, then jumps to `go` | `timeout` and `alert` name the failure code; a bot check always fails as `bot-check` |
 | `click` | Clicks by `selector`, by `clickable` label, or by `orText` regex | `follow` adopts a tab the portal opens (the opener rule from today) |
 | `fill` | Sets an input's value and optionally submits | `value` comes from **inputs only**, never from a page read |
 | `read` | Reads fields (by label, selector or regex) into a run variable | `secret` fields are never logged or reported |
 | `shoot` | Photographs an element (debugger) | As in egiftShot today |
-| `post` | Sends a body to a **named** tracker endpoint | Names map to a bundled list of `/api/extension/*` paths |
+| `post` | Sends a body to a **named** tracker endpoint | The name is one segment under `/api/extension/`; a plan never gives a path |
 | `repeat`, `stopIf`, `go`, `fail` | Control flow | Loop and step counts are capped |
 
 Conditions: `exists` (selector), `clickable` (label), `label` (labelled value present), `text` (body
@@ -82,11 +82,21 @@ function, like `pageText` today.
 
 ## Safety rules (enforced by the extension, not trusted from the plan)
 
-1. **Hosts.** A plan may open and act only on hosts in a bundled allowlist (today's `host_permissions`
-   minus the tracker). A plan cannot widen it. Tabs the user opened are never read, clicked or closed.
-2. **Data flow.** Page reads can go only to the tracker, and only to the bundled endpoint names. `fill`
-   and `open` take values only from the command inputs. A plan cannot copy text from one site into
-   another site or into a URL.
+1. **Hosts.** A plan may open and act only on the hosts it lists, and the list is part of the signed
+   file. A host must be a public https hostname and must not be on the bundled **denylist**
+   (`hostDenied` in `src/lib/plan2.ts`): the source of the plans and of extensions (GitHub, the browser
+   extension stores), account and sign-in hosts, email, password managers, payment providers, card
+   issuers, brokers, and any host with a label such as `login`, `signin`, `sso`, `auth`, `accounts`,
+   `mail`, `pay`, `checkout`, `wallet`, `gov`, or a label containing `bank`. The tracker's own host, and
+   any host on the same site as it, is refused when the plan runs (only the run knows the tracker). The
+   denylist is code: a plan cannot lift it, and only a release changes it. Browser and extension pages
+   are out of reach because only `https` is accepted. Tabs the user opened are never read, clicked or
+   closed.
+2. **Data flow.** Page reads can go only to the tracker, and only to `/api/extension/<name>`: a `post`
+   gives an endpoint name (lowercase letters, digits and single dashes, one path segment), the prefix is
+   code, and the extension's own control endpoints (`pair`, `commands`, `plans`, `scrape-config`) are
+   never a target. `fill` and `open` take values only from the command inputs. A plan cannot copy text
+   from one site into another site or into a URL.
 3. **No code.** Selectors and regexes are data, compiled in try/catch. The only main-world script is the
    bundled `keepInTab`.
 4. **Secrets.** Card codes, PINs, emails and links are never logged or reported. The report is counts,
@@ -98,9 +108,9 @@ function, like `pageText` today.
    never applied; the built-in runner runs instead.
 7. **Who can send one.** The plan endpoint sits behind the shared secret (pairing, 1.4.4).
 
-### Open risk: an action on an allowed site
+### Open risk: an action on a plan host
 
-Within an allowed host, a plan can click any button. A bad plan, or someone on the LAN tampering
+Within a host it lists, a plan can click any button. A bad plan, or someone on the LAN tampering
 with plain-HTTP traffic to the tracker, could click Cancel on an Amazon order. Two mitigations:
 
 - **Action denylist (v1, cheap).** `click` refuses elements whose text matches a bundled pattern
@@ -109,8 +119,8 @@ with plain-HTTP traffic to the tracker, could click Cancel on an Amazon order. T
 - **Signed plans (built).** Plans are signed with Ed25519 (WebCrypto), and the extension bundles the
   public key (`src/lib/planKey.ts`; an empty key means remote plans are never accepted). Someone tampering
   with LAN traffic cannot forge a signature. The signing key is a GitHub Actions secret in the tracker
-  repo. A workflow signs `config/plans.json` on the PR and commits `config/plans.json.sig`, because the
-  tracker image is built on the server, not in CI. The tracker serves
+  repo, in an environment only the `main` branch can use. Plans are **signed on merge** (see below):
+  nobody signs by hand. The tracker serves
   `GET /api/extension/plans` as `{ plans: "<exact text>", sig: "<base64>" | null }` (ETag, 304).
   The extension (`src/lib/planRemote.ts`) fetches it with the scrape-config refresh and stores
   `{plans, sig}` only when the signature verifies, the plan file validates, and its version is not
@@ -119,6 +129,25 @@ with plain-HTTP traffic to the tracker, could click Cancel on an Amazon order. T
   scrape-config status. The stored copy is re-verified before each run; if it fails, or is older than
   the bundled plan, the bundled plan runs. Ed25519 needs a browser with WebCrypto Ed25519; without
   it the status is no-webcrypto and bundled plans are used.
+
+### Signed on merge (2.0.0)
+
+The trust anchor is the merge to the tracker's `main`. A plan change is a pull request that edits
+`config/plans.json` and bumps `version`; CI checks its structure with the mirrored validator. On the
+push to `main`, the tracker's `Sign plans` workflow signs that exact file and publishes `plans.json`
+and `plans.json.sig` together on the bot-owned `signed-plans` branch. It refuses to run for any other
+branch, and the signing key's environment accepts `main` only, so a pull request cannot reach the key.
+
+The running tracker fetches the pair from that branch every few minutes, verifies the signature
+against its bundled public key (`config/plans.pub`), validates the file, refuses an older version, and
+only then serves it. It keeps the last good pair on its data volume for restarts and falls back to the
+copy built into its image. A pair that is missing, unsigned, tampered with or invalid is logged and
+never served. The extension then verifies the same signature again with its own bundled key, so
+neither the tracker nor the network is trusted with plan content.
+
+So a merchant change needs no manual signing, no tracker deploy and no extension release. What a
+merged plan can do is bounded by the rules above, which are extension code: the host denylist, the
+endpoint prefix, the click and fill deny rules and the caps.
 
 ## Diagnosis without a release
 
@@ -151,10 +180,12 @@ with plain-HTTP traffic to the tracker, could click Cancel on an Amazon order. T
 ## Format 2: generic plans (1.8.0)
 
 A format-2 plan (`"format": 2`) names its own `hosts`, typed `inputs` and `steps`. Hosts come from the
-signed file (manifest `host_permissions` is `https://*/*`), so a new merchant needs no release. The
+signed file (manifest `host_permissions` is `https://*/*`), so a new merchant needs no release; the
+bundled host denylist (Safety rule 1) still applies. The
 steps are `open navigate wait click fill select key scroll read image pdf fetch download set if each
 break stop post fail pause`. `post` with `to: "result"` sends `{commandId, plan, planVersion, data, files}`
-to the tracker's `/api/extension/plan-result`, where a handler keyed by plan name takes over. A plan
+to the tracker's `/api/extension/plan-result`, where a handler keyed by plan name takes over. Any other
+`to` is an endpoint name: the data is posted as the body to `/api/extension/<name>` (Safety rule 2). A plan
 file may map a command type to a plan (`commands: {FETCH_RETURN_LABEL: "amazonReturnLabel"}`); a
 command that cannot run its plan falls back to the built-in runner. `RUN_PLAN` `{plan, inputs}` runs
 any plan by name.
@@ -169,18 +200,33 @@ moves on, so a plan can branch with `if`), the `title` condition (a regex on the
 capability: every page a plan opens is in a minimized, unfocused window (a background tab where that fails),
 closed with the run and closed on worker start if a run was cut short.
 
+Interpreter 4 (2.0.0) takes hosts and endpoint names from the signed file for both formats: the bundled host
+allowlist and endpoint tables are gone, replaced by the bundled denylist and the fixed `/api/extension/` prefix.
+A plan that posts to a name other than `result` or `egift` must say `minInterpreter: 4` (the validator insists),
+so an older extension reports "too old" instead of calling the plan invalid.
+
 Negotiation: the plan fetch carries `interp`, `steps` and `caps`. A plan with `minInterpreter` or `needs` the
 extension lacks is marked unavailable, not rejected.
 
 ### Add a merchant or flow (no extension release)
 
 1. Write the plan in `config/plans.json` (tracker): `hosts`, `inputs`, `steps`, ending in a `post` to
-   `result` (or `egift`). Bump `version`. The signing workflow signs it on merge.
-2. If the result needs saving, add a handler for the plan name in the tracker's plan-result registry.
+   `result` (or to another endpoint by name, with `minInterpreter: 4`). Bump `version`. Open a pull
+   request; CI validates the file.
+2. Merge. The `Sign plans` workflow signs the file and publishes it; nobody signs by hand. The tracker
+   picks the signed pair up within a few minutes and extensions get it on their next plan fetch. No
+   tracker deploy and no extension release.
 3. Queue it with `RUN_PLAN {plan, inputs}`, or map an existing command type under `commands`.
-4. Deploy the tracker. Extensions pick the plan up on their next plan fetch.
+
+A tracker deploy is needed only when the tracker's own code changes: a new handler in the plan-result
+registry, a new `/api/extension/<name>` route, or a validator change.
+
+Format 1 is the eGift shape and runs only as `costcoEgift`. Write new plans in format 2. While 1.x
+extensions are in use, a format-1 plan must keep to the host and endpoint 1.x accepts, because 1.x
+rejects the whole file otherwise (the tracker's tests check this).
 
 ## Still a release
 
 A bug in the interpreter, a new step or condition type, a new permission, and changes to the hard
-rules or safety caps. Not a release: a new host, merchant, flow or page format.
+rules or safety caps (the host denylist, the endpoint prefix, the click and fill deny rules). Not a
+release: a new host, merchant, flow, page format or tracker endpoint.

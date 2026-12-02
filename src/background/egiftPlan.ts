@@ -8,6 +8,7 @@ import { egiftReport, isAllowedEgiftLink, parseEgiftInfo } from '../lib/egiftCom
 import { claimEgiftRun, releaseEgiftRun, runEgiftOrder } from './egiftRun';
 import { chromeDriver } from './planDriver';
 import { selectPlans } from '../lib/planRemote';
+import { onTrackerSite } from '../lib/plan2';
 
 const PLAN_NAME = 'costcoEgift';
 
@@ -31,7 +32,11 @@ export async function runEgiftPlan(
     if (!res.ok) return fail(`info-http-${res.status}`);
     const info = parseEgiftInfo(await res.json().catch(() => null));
     if (!info) return fail('no-link');
-    if (!isAllowedEgiftLink(info.link)) return fail('link-rejected');
+    // The hosts are the plan's own (signed data). The validator already refused denylisted hosts; the tracker's site is only known here.
+    let trackerHost = '';
+    try { trackerHost = new URL(base).hostname.toLowerCase(); } catch { /* none */ }
+    if (plan.hosts.some(h => onTrackerSite(h, trackerHost))) return fail('link-rejected');
+    if (!isAllowedEgiftLink(info.link, plan.hosts)) return fail('link-rejected');
     const driver = chromeDriver(base, headers, plan.hosts, doFetch);
     return await runPlan(PLAN_NAME, plan, bundled.version, driver, { link: info.link, email: info.email, orderId }, opts);
   } finally {
