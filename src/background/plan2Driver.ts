@@ -7,7 +7,7 @@ import { mergeReads } from '../lib/plan2';
 import { downloadMatches, fetchBytesChecked, fetchDataChecked, type FetchLike } from '../lib/plan2Net';
 import { realClickAt, detachRealClick } from './realClick';
 import { printPagePdf } from './pagePdf';
-import { asPage, closePageWindow, forgetPages, openPageWindow, recalledPages, rememberPages, type OpenPage } from './pageWindow';
+import { asPage, closePageWindow, forgetPages, markRunPage, openPageWindow, recalledPages, rememberPages, type OpenPage } from './pageWindow';
 import { planRunHeld } from '../lib/planGate';
 
 const KEEPALIVE_MS = 20_000;

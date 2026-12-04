@@ -191,6 +191,80 @@ product products print pdf qr media store stores package packages delivery deliv
     return result;
   }
 
+  // src/background/pageWindow.ts
+  var store = () => chrome.storage.session ?? chrome.storage.local;
+  var RUN_PAGES_KEY = "runPageIds";
+  var MAX_RUN_IDS = 300;
+  var runTabs = [];
+  var runWindows = [];
+  var remember = (list2, id) => {
+    if (id == null || list2.includes(id)) return;
+    list2.push(id);
+    if (list2.length > MAX_RUN_IDS) list2.shift();
+  };
+  async function markRunPage(page) {
+    remember(runTabs, page.tabId);
+    remember(runWindows, page.windowId);
+    try {
+      await store().set({ [RUN_PAGES_KEY]: { tabs: runTabs, windows: runWindows } });
+    } catch {
+    }
+  }
+  async function isRunPage(tabId, windowId) {
+    if (tabId != null && runTabs.includes(tabId) || windowId != null && runWindows.includes(windowId)) return true;
+    try {
+      const rec = (await store().get(RUN_PAGES_KEY))?.[RUN_PAGES_KEY];
+      const has = (v, id) => id != null && Array.isArray(v) && v.includes(id);
+      return has(rec?.tabs, tabId) || has(rec?.windows, windowId);
+    } catch {
+      return false;
+    }
+  }
+  async function openPageWindow(url) {
+    try {
+      const win = await chrome.windows.create({ url, state: "minimized", focused: false });
+      if (win?.id != null) {
+        let tabId = win.tabs?.[0]?.id;
+        if (tabId == null) tabId = (await chrome.tabs.query({ windowId: win.id }).catch(() => []))[0]?.id;
+        const page2 = { windowId: win.id, tabId };
+        await markRunPage(page2);
+        return page2;
+      }
+    } catch {
+    }
+    const tab = await chrome.tabs.create({ url, active: false });
+    const page = { tabId: tab?.id };
+    await markRunPage(page);
+    return page;
+  }
+  async function closePageWindow(page) {
+    if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {
+    });
+  }
+  async function rememberPages(key, value) {
+    try {
+      await store().set({ [key]: value });
+    } catch {
+    }
+  }
+  async function forgetPages(key) {
+    try {
+      await store().remove(key);
+    } catch {
+    }
+  }
+  async function recalledPages(key) {
+    try {
+      return (await store().get(key))?.[key];
+    } catch {
+      return void 0;
+    }
+  }
+  function asPage(v) {
+    const r = v && typeof v === "object" ? v : {};
+    return { windowId: typeof r.windowId === "number" ? r.windowId : void 0, tabId: typeof r.tabId === "number" ? r.tabId : void 0 };
+  }
+
   // src/lib/tracker-script.ts
   var TRACKER_SCRIPT_ID = "tracker-status";
   function hostPatternFor(trackerUrl) {
@@ -1203,16 +1277,16 @@ product products print pdf qr media store stores package packages delivery deliv
   var seenPageId = null;
   var RUN_TAB_KEY = "amazonRunTab";
   var KEEPALIVE_MS = 2e4;
-  var store = () => chrome.storage.session ?? chrome.storage.local;
+  var store2 = () => chrome.storage.session ?? chrome.storage.local;
   async function rememberRunTab(tabId, windowId) {
     try {
-      await store().set({ [RUN_TAB_KEY]: { tabId, windowId } });
+      await store2().set({ [RUN_TAB_KEY]: { tabId, windowId } });
     } catch {
     }
   }
   async function forgetRunTab() {
     try {
-      await store().remove(RUN_TAB_KEY);
+      await store2().remove(RUN_TAB_KEY);
     } catch {
     }
   }
@@ -1231,7 +1305,7 @@ product products print pdf qr media store stores package packages delivery deliv
   async function closeOrphanRunTab() {
     if (runner.isRunning()) return;
     try {
-      const got = await store().get(RUN_TAB_KEY);
+      const got = await store2().get(RUN_TAB_KEY);
       const rec = got[RUN_TAB_KEY];
       if (!rec) return;
       await forgetRunTab();
@@ -1318,6 +1392,7 @@ product products print pdf qr media store stores package packages delivery deliv
       }
       if (!tab?.id) throw new Error("could not open a tab");
       runTabId = tab.id;
+      await markRunPage({ tabId: tab.id, windowId: runWindowId ?? void 0 });
       lastPageId = null;
       early.delete(tab.id);
       waiter = expect(tab.id);
@@ -1401,49 +1476,6 @@ product products print pdf qr media store stores package packages delivery deliv
   }
   function amazonRunActive() {
     return runner.isRunning();
-  }
-
-  // src/background/pageWindow.ts
-  var store2 = () => chrome.storage.session ?? chrome.storage.local;
-  async function openPageWindow(url) {
-    try {
-      const win = await chrome.windows.create({ url, state: "minimized", focused: false });
-      if (win?.id != null) {
-        let tabId = win.tabs?.[0]?.id;
-        if (tabId == null) tabId = (await chrome.tabs.query({ windowId: win.id }).catch(() => []))[0]?.id;
-        return { windowId: win.id, tabId };
-      }
-    } catch {
-    }
-    const tab = await chrome.tabs.create({ url, active: false });
-    return { tabId: tab?.id };
-  }
-  async function closePageWindow(page) {
-    if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {
-    });
-  }
-  async function rememberPages(key, value) {
-    try {
-      await store2().set({ [key]: value });
-    } catch {
-    }
-  }
-  async function forgetPages(key) {
-    try {
-      await store2().remove(key);
-    } catch {
-    }
-  }
-  async function recalledPages(key) {
-    try {
-      return (await store2().get(key))?.[key];
-    } catch {
-      return void 0;
-    }
-  }
-  function asPage(v) {
-    const r = v && typeof v === "object" ? v : {};
-    return { windowId: typeof r.windowId === "number" ? r.windowId : void 0, tabId: typeof r.tabId === "number" ? r.tabId : void 0 };
   }
 
   // src/background/carrierRun.ts
@@ -1737,6 +1769,7 @@ product products print pdf qr media store stores package packages delivery deliv
   var NUDGE_SKIP_TABS_KEY = "portalNudgeSkipTabs";
   var CACHE_TTL_MS = 6 * 60 * 60 * 1e3;
   var ERROR_TTL_MS = 10 * 60 * 1e3;
+  var NOT_DEPLOYED_TTL_MS = 24 * 60 * 60 * 1e3;
   var SNOOZE_MS = 24 * 60 * 60 * 1e3;
   var MAX_ENTRIES = 200;
   var RETAILER_DOMAINS = [
@@ -1761,9 +1794,48 @@ product products print pdf qr media store stores package packages delivery deliv
     return domains.flatMap((d) => [`https://*.${d}/*`, `https://${d}/*`]);
   }
   var hostIs = (host, domain) => host === domain || host.endsWith("." + domain);
+  var NON_SHOP_LABELS = /* @__PURE__ */ new Set([
+    "aws",
+    "developer",
+    "developers",
+    "dev",
+    "api",
+    "docs",
+    "status",
+    "advertising",
+    "ads",
+    "affiliate",
+    "affiliates",
+    "associates",
+    "partner",
+    "partners",
+    "vendor",
+    "vendors",
+    "business",
+    "corporate",
+    "investor",
+    "investors",
+    "ir",
+    "careers",
+    "jobs",
+    "press",
+    "sell",
+    "kdp",
+    "pay",
+    "login",
+    "sso",
+    "auth",
+    "accounts",
+    "mail",
+    "admin"
+  ]);
+  var nonShopLabel = (l) => NON_SHOP_LABELS.has(l) || l.startsWith("seller") || l.startsWith("affiliate");
   function retailerForHost(hostname, domains = RETAILER_DOMAINS) {
     const h = hostname.toLowerCase();
-    return domains.find((d) => hostIs(h, d)) ?? null;
+    const d = domains.find((x) => hostIs(h, x));
+    if (!d) return null;
+    const labels = h === d ? [] : h.slice(0, -(d.length + 1)).split(".");
+    return labels.some(nonShopLabel) ? null : d;
   }
   function siteKey(hostname) {
     return hostname.toLowerCase().replace(/^www\./, "");
@@ -1841,7 +1913,8 @@ product products print pdf qr media store stores package packages delivery deliv
     try {
       const r = await d.fetchForHost(key);
       if (r.status === 200) value = parseForHost(r.body);
-      else if (r.status !== 404) ttl = ERROR_TTL_MS;
+      else if (r.status === 404 || r.status === 405) ttl = NOT_DEPLOYED_TTL_MS;
+      else ttl = ERROR_TTL_MS;
     } catch {
       ttl = ERROR_TTL_MS;
     }
@@ -1879,6 +1952,7 @@ product products print pdf qr media store stores package packages delivery deliv
       }
       if (!retailerForHost(host)) return no;
       if (!await d.enabled()) return no;
+      if (await d.isRunTab(req.tabId, req.windowId)) return no;
       const reason = suppressReason({ url: req.pageUrl, referrer: req.referrer, trackerHost: await d.trackerHost(), skipTab: await d.isSkipTab(req.tabId) });
       if (reason) {
         await d.markSkipTab(req.tabId);
@@ -1892,7 +1966,14 @@ product products print pdf qr media store stores package packages delivery deliv
     }
   }
   function nudgeGoUrl(trackerBase2, pageUrl2) {
-    return `${trackerBase2.trim().replace(/\/+$/, "")}/go?url=${encodeURIComponent(pageUrl2)}&src=ext`;
+    let clean = pageUrl2;
+    try {
+      const u = new URL(pageUrl2);
+      clean = u.origin + u.pathname;
+    } catch {
+      clean = pageUrl2.split(/[?#]/)[0];
+    }
+    return `${trackerBase2.trim().replace(/\/+$/, "")}/go?url=${encodeURIComponent(clean)}&src=ext`;
   }
 
   // src/lib/portalNudgeScripts.ts
@@ -1956,6 +2037,7 @@ product products print pdf qr media store stores package packages delivery deliv
           return void 0;
         }
       },
+      isRunTab: isRunPage,
       isSkipTab: async (id) => (await readSkip()).includes(id),
       markSkipTab,
       readSnoozes: async () => (await chrome.storage.local.get(NUDGE_SNOOZE_KEY))[NUDGE_SNOOZE_KEY] ?? {},
@@ -1989,7 +2071,7 @@ product products print pdf qr media store stores package packages delivery deliv
       if (!pageUrl2 || sender.tab?.id == null) return null;
       const tabId = sender.tab.id;
       if (message.type === "PORTAL_NUDGE_CHECK") {
-        return decideNudge({ tabId, pageUrl: pageUrl2, referrer: typeof message.referrer === "string" ? message.referrer.slice(0, 2e3) : "" }, deps2);
+        return decideNudge({ tabId, windowId: sender.tab?.windowId, pageUrl: pageUrl2, referrer: typeof message.referrer === "string" ? message.referrer.slice(0, 2e3) : "" }, deps2);
       }
       if (message.type === "PORTAL_NUDGE_SNOOZE") {
         return (async () => {
@@ -4940,7 +5022,9 @@ product products print pdf qr media store stores package packages delivery deliv
   function watchNewTabs2(openerId, hosts) {
     const seen = /* @__PURE__ */ new Set();
     const onCreated = (t) => {
-      if (t.id != null && t.id !== openerId) seen.add(t.id);
+      if (t.id == null || t.id === openerId) return;
+      seen.add(t.id);
+      if (t.openerTabId === openerId) void markRunPage({ tabId: t.id });
     };
     chrome.tabs.onCreated.addListener(onCreated);
     return {
@@ -4950,7 +5034,10 @@ product products print pdf qr media store stores package packages delivery deliv
         for (const id of [...seen]) {
           try {
             const t = await chrome.tabs.get(id);
-            if (t.openerTabId === openerId || hosts.includes(hostOf2(t.pendingUrl || t.url))) out.push(id);
+            if (t.openerTabId === openerId || hosts.includes(hostOf2(t.pendingUrl || t.url))) {
+              out.push(id);
+              void markRunPage({ tabId: id });
+            }
           } catch {
             seen.delete(id);
           }
@@ -4991,6 +5078,7 @@ product products print pdf qr media store stores package packages delivery deliv
       },
       adopt(tabId) {
         opened.add(tabId);
+        void markRunPage({ tabId });
       },
       probe: (tab, req) => run(tab, planProbe, [req]),
       async click(tab, spec, deny) {
@@ -7215,6 +7303,7 @@ product products print pdf qr media store stores package packages delivery deliv
       targetTabId = newTab.id;
       weOpenedIt = true;
       openedScrapeTabs.set(newTab.id, { platform, openedAt: Date.now() });
+      void markRunPage({ tabId: newTab.id });
       console.log(`[BG] triggerSync: created tab ${targetTabId}, waiting for load\u2026`);
       const loadStart = Date.now();
       const loadResult = await new Promise((resolve) => {

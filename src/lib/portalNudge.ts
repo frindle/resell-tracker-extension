@@ -11,8 +11,10 @@ export const NUDGE_SNOOZE_KEY = 'portalNudgeSnooze';
 export const NUDGE_SKIP_TABS_KEY = 'portalNudgeSkipTabs';
 
 export const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-/** A failed lookup (tracker down, bad answer) is not asked again at once; a 404 is a real answer and keeps the full TTL. */
+/** A failed lookup (tracker down, bad answer) is not asked again at once. */
 export const ERROR_TTL_MS = 10 * 60 * 1000;
+/** A 404 or 405 means the tracker does not have the endpoint (not deployed yet): ask again only once a day. */
+export const NOT_DEPLOYED_TTL_MS = 24 * 60 * 60 * 1000;
 export const SNOOZE_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 200;
 
@@ -29,9 +31,20 @@ export function originsForRetailers(domains: string[] = RETAILER_DOMAINS): strin
 
 const hostIs = (host: string, domain: string) => host === domain || host.endsWith('.' + domain);
 
+/** Subdomain labels that are never shopping pages (seller consoles, cloud, developer and ad portals ...). */
+const NON_SHOP_LABELS = new Set([
+  'aws', 'developer', 'developers', 'dev', 'api', 'docs', 'status', 'advertising', 'ads', 'affiliate', 'affiliates',
+  'associates', 'partner', 'partners', 'vendor', 'vendors', 'business', 'corporate', 'investor', 'investors',
+  'ir', 'careers', 'jobs', 'press', 'sell', 'kdp', 'pay', 'login', 'sso', 'auth', 'accounts', 'mail', 'admin',
+]);
+const nonShopLabel = (l: string) => NON_SHOP_LABELS.has(l) || l.startsWith('seller') || l.startsWith('affiliate');
+
 export function retailerForHost(hostname: string, domains: string[] = RETAILER_DOMAINS): string | null {
   const h = hostname.toLowerCase();
-  return domains.find(d => hostIs(h, d)) ?? null;
+  const d = domains.find(x => hostIs(h, x));
+  if (!d) return null;
+  const labels = h === d ? [] : h.slice(0, -(d.length + 1)).split('.');
+  return labels.some(nonShopLabel) ? null : d;
 }
 
 /** The key a site's cache and snooze entries are kept under: lower-case, no leading "www.". */
@@ -105,7 +118,7 @@ export interface ForHostDeps {
   fetchForHost: (host: string) => Promise<{ status: number; body: unknown }>;
 }
 
-/** The best portal rate for a host: cached 6 hours (404s too), failures 10 minutes. Never throws. */
+/** The best portal rate for a host: cached 6 hours, 404/405 a day, failures 10 minutes. Never throws. */
 export async function lookupForHost(host: string, d: ForHostDeps): Promise<ForHost | null> {
   const key = siteKey(host);
   const now = d.now();
@@ -118,7 +131,8 @@ export async function lookupForHost(host: string, d: ForHostDeps): Promise<ForHo
   try {
     const r = await d.fetchForHost(key);
     if (r.status === 200) value = parseForHost(r.body);
-    else if (r.status !== 404) ttl = ERROR_TTL_MS;
+    else if (r.status === 404 || r.status === 405) ttl = NOT_DEPLOYED_TTL_MS;
+    else ttl = ERROR_TTL_MS;
   } catch { ttl = ERROR_TTL_MS; }
   const next: ForHostCache = {};
   for (const [k, e] of Object.entries(cache)) if (now - e.at < e.ttl) next[k] = e;
@@ -150,6 +164,8 @@ export function snoozeHost(s: Snoozes, host: string, now: number): Snoozes {
 export interface NudgeDeps extends ForHostDeps {
   enabled: () => Promise<boolean>;
   trackerHost: () => Promise<string | undefined>;
+  /** The tab (or its window) is one a background run opened or adopted: never show a banner there. */
+  isRunTab: (tabId: number, windowId: number | undefined) => Promise<boolean>;
   isSkipTab: (tabId: number) => Promise<boolean>;
   markSkipTab: (tabId: number) => Promise<void>;
   readSnoozes: () => Promise<Snoozes>;
@@ -162,7 +178,7 @@ export type NudgeAnswer = { show: false } | { show: true; host: string; portal: 
  * what the page says), `referrer` is the page's document.referrer. Never throws; every doubt is "don't show".
  */
 export async function decideNudge(
-  req: { tabId: number | undefined; pageUrl: string | undefined; referrer: string },
+  req: { tabId: number | undefined; windowId?: number; pageUrl: string | undefined; referrer: string },
   d: NudgeDeps,
 ): Promise<NudgeAnswer> {
   const no: NudgeAnswer = { show: false };
@@ -172,6 +188,7 @@ export async function decideNudge(
     try { const u = new URL(req.pageUrl); if (u.protocol !== 'https:') return no; host = u.hostname.toLowerCase(); } catch { return no; }
     if (!retailerForHost(host)) return no;
     if (!(await d.enabled())) return no;
+    if (await d.isRunTab(req.tabId, req.windowId)) return no;
     const reason = suppressReason({ url: req.pageUrl, referrer: req.referrer, trackerHost: await d.trackerHost(), skipTab: await d.isSkipTab(req.tabId) });
     if (reason) { await d.markSkipTab(req.tabId); return no; }
     if (isSnoozed(await d.readSnoozes(), host, d.now())) return no;
@@ -182,5 +199,8 @@ export async function decideNudge(
 
 /** The tracker's portal page for the page the person is on. */
 export function nudgeGoUrl(trackerBase: string, pageUrl: string): string {
-  return `${trackerBase.trim().replace(/\/+$/, '')}/go?url=${encodeURIComponent(pageUrl)}&src=ext`;
+  // Only the page's address: its query string and hash (search terms, tokens, order ids) never go to the tracker.
+  let clean = pageUrl;
+  try { const u = new URL(pageUrl); clean = u.origin + u.pathname; } catch { clean = pageUrl.split(/[?#]/)[0]; }
+  return `${trackerBase.trim().replace(/\/+$/, '')}/go?url=${encodeURIComponent(clean)}&src=ext`;
 }

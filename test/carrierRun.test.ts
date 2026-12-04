@@ -29,6 +29,8 @@ type Stub = {
   noWindows?: boolean;
   scriptThrows?: boolean;
 };
+// The registry of run pages (runPageIds) is not part of what these tests check.
+const noRunIds = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== 'runPageIds'));
 type Log = { removedTabs: number[]; removedWindows: number[]; windowOpts: any[]; tabOpts: any[]; store: Record<string, unknown>; reads: number };
 
 function stub(opts: Stub): Log {
@@ -77,7 +79,7 @@ test('reads a page in a minimized, unfocused window and closes the window', asyn
   assert.deepEqual(log.tabOpts, [], 'no plain tab: a browser with no window open has nowhere to put one');
   assert.deepEqual(log.removedTabs, [7]);
   assert.deepEqual(log.removedWindows, [], 'only the run\'s tab is removed; the browser closes the empty window');
-  assert.deepEqual(log.store, {}, 'the open-page record is cleared');
+  assert.deepEqual(noRunIds(log.store), {}, 'the open-page record is cleared');
 });
 
 test('the window is closed on every failure too', async () => {
@@ -203,7 +205,7 @@ test('a window left by a run the browser cut short is closed on worker start', a
   await closeOrphanCarrierPage();
   assert.deepEqual(log.removedTabs, [11]);
   assert.deepEqual(log.removedWindows, []);
-  assert.deepEqual(log.store, {});
+  assert.deepEqual(noRunIds(log.store), {});
   const log2 = stub({});
   await closeOrphanCarrierPage();
   assert.deepEqual(log2.removedWindows, []);

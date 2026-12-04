@@ -2385,7 +2385,7 @@
   function originsForRetailers(domains = RETAILER_DOMAINS) {
     return domains.flatMap((d) => [`https://*.${d}/*`, `https://${d}/*`]);
   }
-  var import_browser_polyfill_min14, PORTAL_NUDGE_KEY, CACHE_TTL_MS, ERROR_TTL_MS, SNOOZE_MS, RETAILER_DOMAINS;
+  var import_browser_polyfill_min14, PORTAL_NUDGE_KEY, CACHE_TTL_MS, ERROR_TTL_MS, NOT_DEPLOYED_TTL_MS, SNOOZE_MS, RETAILER_DOMAINS;
   var init_portalNudge = __esm({
     "src/lib/portalNudge.ts"() {
       "use strict";
@@ -2394,6 +2394,7 @@
       PORTAL_NUDGE_KEY = "portalNudge";
       CACHE_TTL_MS = 6 * 60 * 60 * 1e3;
       ERROR_TTL_MS = 10 * 60 * 1e3;
+      NOT_DEPLOYED_TTL_MS = 24 * 60 * 60 * 1e3;
       SNOOZE_MS = 24 * 60 * 60 * 1e3;
       RETAILER_DOMAINS = [
         "amazon.com",

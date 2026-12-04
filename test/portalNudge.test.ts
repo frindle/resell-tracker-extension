@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CACHE_TTL_MS, ERROR_TTL_MS, SNOOZE_MS, decideNudge, isSnoozed, lookupForHost, nudgeGoUrl, originsForRetailers, parseForHost,
+  CACHE_TTL_MS, ERROR_TTL_MS, NOT_DEPLOYED_TTL_MS, SNOOZE_MS, decideNudge, isSnoozed, lookupForHost, nudgeGoUrl, originsForRetailers, parseForHost,
   retailerForHost, snoozeHost, suppressReason, type ForHostCache, type NudgeDeps, type Snoozes,
 } from '../src/lib/portalNudge.ts';
 
@@ -93,12 +93,25 @@ test('the tracker is asked once per host per 6 hours, then again', async () => {
   assert.equal(st.fetches.length, 2);
 });
 
-test('a 404 is silent and cached for the full 6 hours', async () => {
-  const { st, d } = cacheDeps(() => ({ status: 404, body: null }));
-  assert.equal(await lookupForHost('example-shop.test', d), null);
-  st.now += CACHE_TTL_MS - 1;
-  assert.equal(await lookupForHost('example-shop.test', d), null);
-  assert.equal(st.fetches.length, 1);
+test('a 404 or 405 (endpoint not deployed) is silent and not asked again for a day', async () => {
+  for (const status of [404, 405]) {
+    const { st, d } = cacheDeps(() => ({ status, body: null }));
+    assert.equal(await lookupForHost('example-shop.test', d), null);
+    st.now += NOT_DEPLOYED_TTL_MS - 1;
+    assert.equal(await lookupForHost('example-shop.test', d), null);
+    assert.equal(st.fetches.length, 1);
+    st.now += 1;
+    await lookupForHost('example-shop.test', d);
+    assert.equal(st.fetches.length, 2);
+  }
+});
+
+test('a 500 is retried after 10 minutes, not a day', async () => {
+  const { st, d } = cacheDeps(() => ({ status: 500, body: null }));
+  await lookupForHost('example-shop.test', d);
+  st.now += ERROR_TTL_MS;
+  await lookupForHost('example-shop.test', d);
+  assert.equal(st.fetches.length, 2);
 });
 
 test('a failure (network, 500, bad body) is silent and retried after 10 minutes, not 6 hours', async () => {
@@ -134,6 +147,7 @@ function nudgeDeps(over: Partial<NudgeDeps> & { fetches?: string[] } = {}) {
     fetchForHost: async h => { fetches.push(h); return { status: 200, body: ANSWER }; },
     enabled: async () => true,
     trackerHost: async () => TRACKER,
+    isRunTab: async () => false,
     isSkipTab: async id => skip.has(id),
     markSkipTab: async id => { skip.add(id); },
     readSnoozes: async () => ({} as Snoozes),
@@ -193,4 +207,31 @@ test('a tracker that fails or has no rate never shows or throws', async () => {
 
 test('the portal button goes to the tracker /go page for the current URL', () => {
   assert.equal(nudgeGoUrl('http://192.0.2.10:3000/', PAGE), `http://192.0.2.10:3000/go?url=${encodeURIComponent(PAGE)}&src=ext`);
+});
+
+test('the portal button sends only the page address: no query string, no hash', () => {
+  assert.equal(
+    nudgeGoUrl('http://192.0.2.10:3000', 'https://www.bestbuy.com/site/item/123.p?skuId=1&token=abc#reviews'),
+    `http://192.0.2.10:3000/go?url=${encodeURIComponent('https://www.bestbuy.com/site/item/123.p')}&src=ext`,
+  );
+  assert.equal(nudgeGoUrl('http://192.0.2.10:3000', 'not a url?x=1#y'), `http://192.0.2.10:3000/go?url=${encodeURIComponent('not a url')}&src=ext`);
+});
+
+test('seller, cloud, developer and similar subdomains are not retailers; shopping hosts still are', () => {
+  for (const h of ['sellercentral.amazon.com', 'aws.amazon.com', 'developer.amazon.com', 'advertising.amazon.com', 'sell.walmart.com', 'x.sellercentral-europe.amazon.com', 'kdp.amazon.com']) {
+    assert.equal(retailerForHost(h), null, h);
+  }
+  for (const h of ['amazon.com', 'www.amazon.com', 'smile.amazon.com', 'www.bestbuy.com', 'm.target.com']) {
+    assert.ok(retailerForHost(h), h);
+  }
+});
+
+test('a tab or window a run opened never gets the banner, and the tracker is not asked', async () => {
+  const seen: Array<[number, number | undefined]> = [];
+  const { d, fetches } = nudgeDeps({ isRunTab: async (t, w) => { seen.push([t, w]); return t === 5 || w === 9; } });
+  assert.deepEqual(await decideNudge({ tabId: 5, windowId: 1, pageUrl: PAGE, referrer: '' }, d), { show: false });
+  assert.deepEqual(await decideNudge({ tabId: 6, windowId: 9, pageUrl: PAGE, referrer: '' }, d), { show: false });
+  assert.deepEqual(fetches, []);
+  assert.deepEqual(seen, [[5, 1], [6, 9]]);
+  assert.equal((await decideNudge({ tabId: 6, windowId: 1, pageUrl: PAGE, referrer: '' }, d)).show, true);
 });

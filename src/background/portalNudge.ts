@@ -3,6 +3,7 @@ import {
   NUDGE_CACHE_KEY, NUDGE_SKIP_TABS_KEY, NUDGE_SNOOZE_KEY, decideNudge, nudgeGoUrl, retailerForHost, snoozeHost,
   type ForHostCache, type NudgeAnswer, type NudgeDeps, type Snoozes,
 } from '../lib/portalNudge';
+import { isRunPage } from './pageWindow';
 import { isNudgeEnabled } from '../lib/portalNudgeScripts';
 
 // The "Use a portal here" banner's background side: the content script (content/portal-nudge.ts) asks, this
@@ -45,6 +46,7 @@ export function initPortalNudge() {
       const t = await trackerBase();
       try { return t ? new URL(t.base).hostname : undefined; } catch { return undefined; }
     },
+    isRunTab: isRunPage,
     isSkipTab: async id => (await readSkip()).includes(id),
     markSkipTab,
     readSnoozes: async () => ((await chrome.storage.local.get(NUDGE_SNOOZE_KEY))[NUDGE_SNOOZE_KEY] ?? {}) as Snoozes,
@@ -71,7 +73,7 @@ export function initPortalNudge() {
     if (!pageUrl || sender.tab?.id == null) return null;
     const tabId = sender.tab.id;
     if (message.type === 'PORTAL_NUDGE_CHECK') {
-      return decideNudge({ tabId, pageUrl, referrer: typeof message.referrer === 'string' ? message.referrer.slice(0, 2000) : '' }, deps);
+      return decideNudge({ tabId, windowId: sender.tab?.windowId, pageUrl, referrer: typeof message.referrer === 'string' ? message.referrer.slice(0, 2000) : '' }, deps);
     }
     if (message.type === 'PORTAL_NUDGE_SNOOZE') {
       return (async () => {

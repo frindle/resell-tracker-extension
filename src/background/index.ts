@@ -1,4 +1,5 @@
 import { clearDiag, withDiag } from './diagCapture.ts';
+import { markRunPage } from './pageWindow';
 import type { ScrapedOrder } from '../lib/types';
 import { ensureTrackerScriptRegistered } from '../lib/tracker-script';
 import { handleCapture, flushQueue, getCaptureStatus, getLastRun } from './amazonCapture';
@@ -177,6 +178,7 @@ async function triggerSyncInBackground(platform: string, activeTabId?: number, a
     targetTabId = newTab.id;
     weOpenedIt = true;
     openedScrapeTabs.set(newTab.id, { platform, openedAt: Date.now() });
+    void markRunPage({ tabId: newTab.id });
     console.log(`[BG] triggerSync: created tab ${targetTabId}, waiting for load…`);
 
     const loadStart = Date.now();
