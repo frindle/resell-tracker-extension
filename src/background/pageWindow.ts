@@ -65,6 +65,8 @@ export async function openPageWindow(url: string): Promise<OpenPage> {
  */
 export async function closePageWindow(page: OpenPage): Promise<void> {
   if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {});
+  // No tab id (the window opened but its tab could not be read): close the window by id, or it leaks.
+  else if (page.windowId != null) await chrome.windows?.remove(page.windowId).catch(() => {});
 }
 
 /** Records what is open under `key` (best-effort). */

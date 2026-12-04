@@ -240,6 +240,8 @@ product products print pdf qr media store stores package packages delivery deliv
   async function closePageWindow(page) {
     if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {
     });
+    else if (page.windowId != null) await chrome.windows?.remove(page.windowId).catch(() => {
+    });
   }
   async function rememberPages(key, value) {
     try {
@@ -2632,7 +2634,8 @@ product products print pdf qr media store stores package packages delivery deliv
   async function bringToFront(tabId, ownWindowId) {
     const t = await chrome.tabs.update(tabId, { active: true });
     if (t?.windowId == null) return;
-    const own = ownWindowId != null && ownWindowId === t.windowId;
+    let own = ownWindowId != null && ownWindowId === t.windowId;
+    if (!own) own = (await chrome.windows.get(t.windowId).catch(() => null))?.state === "minimized";
     await chrome.windows.update(t.windowId, own ? { focused: true, state: "normal" } : { focused: true }).catch(() => {
     });
   }
@@ -5060,6 +5063,10 @@ product products print pdf qr media store stores package packages delivery deliv
       const res = await chrome.scripting.executeScript({ target: { tabId }, ...world ? { world } : {}, func, args });
       return res[0]?.result ?? null;
     };
+    const isPortalTab = async (tab) => {
+      for (const w of watchers) if ((await w.portal().catch(() => [])).includes(tab)) return true;
+      return false;
+    };
     return {
       async open(url) {
         const page = await openPageWindow(url);
@@ -5106,8 +5113,9 @@ product products print pdf qr media store stores package packages delivery deliv
       async keepInTab(tab) {
         await run(tab, keepInTab, [], "MAIN");
       },
+      // Own, adopted and portal tabs alike: bringToFront un-minimizes whichever window the tab sits in if it is minimized.
       async showTab(tab) {
-        if (opened.has(tab)) await bringToFront(tab, windows.get(tab));
+        if (opened.has(tab) || await isPortalTab(tab)) await bringToFront(tab, windows.get(tab));
       },
       keepOpen(tab) {
         if (opened.has(tab)) kept.add(tab);
@@ -5939,7 +5947,10 @@ product products print pdf qr media store stores package packages delivery deliv
     const windows = /* @__PURE__ */ new Map();
     const record = () => rememberPages(PAGES_KEY, [...opened].map((tabId) => ({ tabId, windowId: windows.get(tabId) })));
     const onTab = (t) => {
-      if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) opened.add(t.id);
+      if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) {
+        opened.add(t.id);
+        void record();
+      }
     };
     try {
       chrome.tabs.onCreated?.addListener(onTab);

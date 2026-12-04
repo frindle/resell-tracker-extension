@@ -77,3 +77,10 @@ test('pages a run opens (tab and window) are known as run pages, and unrelated o
   assert.equal(await isRunPage(321, undefined), true);
   assert.ok(log.store.runPageIds, 'persisted for a restarted worker');
 });
+
+test('a page with a window id but no tab id is closed by its window', async () => {
+  const log = stub();
+  await closePageWindow({ windowId: 3 });
+  assert.deepEqual(log.removedWindows, [3]);
+  assert.deepEqual(log.removedTabs, []);
+});
