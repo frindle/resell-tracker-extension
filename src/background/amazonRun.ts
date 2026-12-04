@@ -4,6 +4,7 @@
 // a minimized window that closes when done (left open on a block page). Real
 // navigation only; never fetch().
 import { captureDiag } from './diagCapture';
+import { markRunPage } from './pageWindow';
 import { createSyncRunner, formatRunSummary, type PageOutcome, type RunDeps } from '../lib/syncRun';
 import { saveRun, reportRun, fetchVisitPlan } from './amazonCapture';
 import type { Visit } from '../lib/syncRun';
@@ -143,6 +144,7 @@ const deps: RunDeps = {
     }
     if (!tab?.id) throw new Error('could not open a tab');
     runTabId = tab.id;
+    await markRunPage({ tabId: tab.id, windowId: runWindowId ?? undefined });
     lastPageId = null;
     early.delete(tab.id);
     waiter = expect(tab.id);

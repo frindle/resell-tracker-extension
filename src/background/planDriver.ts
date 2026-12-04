@@ -9,7 +9,7 @@ import { keepInTab } from '../lib/egiftPage';
 import { cardCamera } from './egiftShot';
 import { realClickAt } from './realClick';
 import { bringToFront } from './tabFront';
-import { closePageWindow, openPageWindow } from './pageWindow';
+import { closePageWindow, markRunPage, openPageWindow } from './pageWindow';
 
 const KEEPALIVE_MS = 20_000;
 
@@ -23,7 +23,12 @@ function hostOf(url: string | undefined): string {
  */
 function watchNewTabs(openerId: number, hosts: readonly string[]): Watcher {
   const seen = new Set<number>();
-  const onCreated = (t: chrome.tabs.Tab) => { if (t.id != null && t.id !== openerId) seen.add(t.id); };
+  // A tab opened from the run's own tab is marked at once, before its page can draw anything.
+  const onCreated = (t: chrome.tabs.Tab) => {
+    if (t.id == null || t.id === openerId) return;
+    seen.add(t.id);
+    if (t.openerTabId === openerId) void markRunPage({ tabId: t.id });
+  };
   chrome.tabs.onCreated.addListener(onCreated);
   return {
     stop: () => chrome.tabs.onCreated.removeListener(onCreated),
@@ -32,7 +37,7 @@ function watchNewTabs(openerId: number, hosts: readonly string[]): Watcher {
       for (const id of [...seen]) {
         try {
           const t = await chrome.tabs.get(id);
-          if (t.openerTabId === openerId || hosts.includes(hostOf(t.pendingUrl || t.url))) out.push(id);
+          if (t.openerTabId === openerId || hosts.includes(hostOf(t.pendingUrl || t.url))) { out.push(id); void markRunPage({ tabId: id }); }
         } catch { seen.delete(id); }
       }
       return out;
@@ -66,7 +71,7 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
       return page.tabId;
     },
     watch(opener) { const w = watchNewTabs(opener, hosts); watchers.push(w); return w; },
-    adopt(tabId) { opened.add(tabId); },
+    adopt(tabId) { opened.add(tabId); void markRunPage({ tabId }); },
     probe: (tab, req) => run(tab, planProbe, [req]),
     async click(tab, spec, deny) {
       // Locate the element (planClick returns its coords without clicking), click it for real through

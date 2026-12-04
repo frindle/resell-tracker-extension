@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { asPage, closePageWindow, forgetPages, openPageWindow, recalledPages, rememberPages } from '../src/background/pageWindow.ts';
 
+const noRunIds = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== 'runPageIds'));
 function stub(opts: { windowFails?: boolean; noWindows?: boolean } = {}) {
   const log = { windowOpts: [] as any[], tabOpts: [] as any[], removedWindows: [] as number[], removedTabs: [] as number[], store: {} as Record<string, unknown> };
   const area = {
@@ -60,9 +61,21 @@ test('open pages are recorded under a key, read back, and forgotten; stored junk
   assert.deepEqual(await recalledPages('planRunPages'), [{ tabId: 7, windowId: 3 }]);
   await forgetPages('planRunPages');
   assert.equal(await recalledPages('planRunPages'), undefined);
-  assert.deepEqual(log.store, {});
+  assert.deepEqual(noRunIds(log.store), {});
   assert.deepEqual(asPage({ tabId: '7', windowId: 3 }), { tabId: undefined, windowId: 3 });
   assert.deepEqual(asPage(null), { tabId: undefined, windowId: undefined });
+});
+
+test('pages a run opens (tab and window) are known as run pages, and unrelated ones are not', async () => {
+  const { isRunPage, markRunPage } = await import('../src/background/pageWindow.ts');
+  const log = stub();
+  const page = await openPageWindow('https://shop.example.com/a');
+  assert.equal(await isRunPage(page.tabId, undefined), true);
+  assert.equal(await isRunPage(undefined, page.windowId), true, 'any tab in a run window');
+  assert.equal(await isRunPage(555, 556), false);
+  await markRunPage({ tabId: 321 });
+  assert.equal(await isRunPage(321, undefined), true);
+  assert.ok(log.store.runPageIds, 'persisted for a restarted worker');
 });
 
 test('a page with a window id but no tab id is closed by its window', async () => {
@@ -70,4 +83,15 @@ test('a page with a window id but no tab id is closed by its window', async () =
   await closePageWindow({ windowId: 3 });
   assert.deepEqual(log.removedWindows, [3]);
   assert.deepEqual(log.removedTabs, []);
+});
+
+test('a restarted worker keeps the older run pages when it marks a new one', async () => {
+  const log = stub();
+  const a = await import('../src/background/pageWindow.ts?first');
+  await a.markRunPage({ tabId: 111, windowId: 112 });
+  const b = await import('../src/background/pageWindow.ts?second'); // fresh module state: empty lists
+  await b.markRunPage({ tabId: 221 });
+  assert.deepEqual((log.store.runPageIds as any).tabs, [111, 221]);
+  assert.equal(await b.isRunPage(111, undefined), true);
+  assert.equal(await b.isRunPage(undefined, 112), true);
 });

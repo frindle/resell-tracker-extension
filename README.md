@@ -41,6 +41,11 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.1.0
+
+- **"Use a portal here" banner (off by default).** On a retailer site where your tracker has a portal rate (`GET /api/portal-rates/for-host?host=`), a small dismissible banner says which portal pays what and offers "Open via portal" (the tracker's `/go` page for the page you are on). "Not now" hides it for that site for 24 hours. It stays away on a tab opened from the tracker's `/go` page or a buying-group link the extension rewrote, and when the address or referrer already shows a portal click. The tracker's answer is cached per site for 6 hours; a 404 or any error is silent. Settings has a switch that asks for permission on the retailer sites only; the script reads nothing from the page but its address and referrer. No manifest permission changes.
+- **New command `REFRESH_PORTAL_RATES`** (payload `{merchants: string[]}`): for each merchant the store page on Cashback Monitor is read in the minimized page window, a few seconds apart, and its rates are posted to `/api/portal-rates/bulk` as before. The result lists each merchant with its rate count; a merchant with no store page is skipped with a note, and a page that fails does not stop the others.
+
 ### 2.0.1
 
 - **Fix: Costco sync failed with "No current window".** A browser left running with no window open (a Mac overnight) has nowhere to put a plain tab, so the Costco sync and order-detail runs failed the moment they started. They now open their page in a minimized, unfocused window of their own, like the carrier and plan runs, and close it when the run ends (a browser restart mid-run is swept on the next start, only for a costco.com page).

@@ -3,6 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+// The registry of run pages (runPageIds) is not part of what these tests check.
+const noRunIds = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== 'runPageIds'));
 type Log = { windowOpts: any[]; tabOpts: any[]; removedWindows: number[]; removedTabs: number[]; store: Record<string, unknown>; session: Record<string, unknown> };
 
 function stub(tabUrl = 'https://www.costco.com/LogonForm'): Log {
@@ -56,8 +58,8 @@ test('only the own tab of the run is removed at the end, never the window, and t
   await run.runCostcoSync();
   assert.deepEqual(log.removedTabs, [7]);
   assert.deepEqual(log.removedWindows, []);
-  assert.deepEqual(log.store, {});
-  assert.deepEqual(log.session, {});
+  assert.deepEqual(noRunIds(log.store), {});
+  assert.deepEqual(noRunIds(log.session), {});
 });
 
 test('a sweep in the same browser session closes only the remembered tab, for a costco.com page only', async () => {
@@ -67,7 +69,7 @@ test('a sweep in the same browser session closes only the remembered tab, for a 
   assert.equal(await run.closeOrphanCostcoTab(), 9);
   assert.deepEqual(log.removedTabs, [7]);
   assert.deepEqual(log.removedWindows, []);
-  assert.deepEqual(log.store, {});
+  assert.deepEqual(noRunIds(log.store), {});
 
   const other = stub('https://example.com/');
   other.store.costcoRunTab = { commandId: 10, tabId: 7, windowId: 3, startedAt: 1 };
@@ -84,7 +86,7 @@ test('after a browser restart (no session marker) the stored ids are dropped, no
   assert.equal(await run.closeOrphanCostcoTab(), 11);
   assert.deepEqual(log.removedTabs, []);
   assert.deepEqual(log.removedWindows, []);
-  assert.deepEqual(log.store, {});
+  assert.deepEqual(noRunIds(log.store), {});
 
   const stale = stub();
   stale.store.costcoRunTab = { commandId: 12, tabId: 7, startedAt: 2 };

@@ -7,7 +7,7 @@ import { mergeReads } from '../lib/plan2';
 import { downloadMatches, fetchBytesChecked, fetchDataChecked, type FetchLike } from '../lib/plan2Net';
 import { realClickAt, detachRealClick } from './realClick';
 import { printPagePdf } from './pagePdf';
-import { asPage, closePageWindow, forgetPages, openPageWindow, recalledPages, rememberPages, type OpenPage } from './pageWindow';
+import { asPage, closePageWindow, forgetPages, markRunPage, openPageWindow, recalledPages, rememberPages, type OpenPage } from './pageWindow';
 import { planRunHeld } from '../lib/planGate';
 
 const KEEPALIVE_MS = 20_000;
@@ -35,7 +35,7 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
   // A tab a page opens itself (window.open, target=_blank) counts as ours: it is closed with the run and counted against the cap.
   // It is recorded too, so the orphan sweep after a worker restart closes it along with the opener.
   const onTab = (t: chrome.tabs.Tab) => {
-    if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) { opened.add(t.id); void record(); }
+    if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) { opened.add(t.id); void markRunPage({ tabId: t.id }); void record(); }
   };
   try { chrome.tabs.onCreated?.addListener(onTab); } catch { /* not available */ }
   const net = fetch as unknown as FetchLike;

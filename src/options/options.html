@@ -70,6 +70,15 @@
 
     <hr class="divider" />
 
+    <!-- Use a portal here -->
+    <div>
+      <p style="font-size:0.8125rem;color:#9ca3af;margin:0 0 12px">Use a portal here — on a retailer's site where your tracker has a portal rate, shows a small banner offering to open it through the portal. Off by default. Switching it on asks for permission on the retailer sites only; the script reads nothing from the page but its address.</p>
+      <label style="display:flex;flex-direction:row;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" id="portalNudge" /> Show the portal banner on retailer sites</label>
+      <span class="status" id="portalNudgeStatus"></span>
+    </div>
+
+    <hr class="divider" />
+
     <!-- Backfill -->
     <div>
       <p style="font-size:0.8125rem;color:#9ca3af;margin:0 0 12px">Backfill missing data — fetches item descriptions and shipping addresses for Amazon and Walmart orders that were imported without them.</p>
