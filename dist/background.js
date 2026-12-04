@@ -2161,7 +2161,7 @@ product products print pdf qr media store stores package packages delivery deliv
   // src/background/tabFront.ts
   async function bringToFront(tabId) {
     const t = await chrome.tabs.update(tabId, { active: true });
-    if (t?.windowId != null) await chrome.windows.update(t.windowId, { focused: true }).catch(() => {
+    if (t?.windowId != null) await chrome.windows.update(t.windowId, { focused: true, state: "normal" }).catch(() => {
     });
   }
 
@@ -2248,6 +2248,7 @@ product products print pdf qr media store stores package packages delivery deliv
     }, KEEPALIVE_MS3);
     const cfg = settings();
     let tabId;
+    let page;
     let tabs2 = null;
     let cards = 0;
     let saved = 0;
@@ -2265,8 +2266,8 @@ product products print pdf qr media store stores package packages delivery deliv
       if (!info) return egiftReport(0, 0, "no-link");
       if (!isAllowedEgiftLink(info.link)) return egiftReport(0, 0, "link-rejected");
       step3 = "tab";
-      const tab = await chrome.tabs.create({ url: info.link, active: false });
-      tabId = tab.id;
+      page = await openPageWindow(info.link);
+      tabId = page.tabId;
       if (tabId == null) return egiftReport(0, 0, "error-tab");
       step3 = "page";
       const first = await waitFor(tabId, cfg, (s) => s.hasEmail || s.hasOpen || s.alert || !!card(s), keepTabs);
@@ -2394,8 +2395,7 @@ product products print pdf qr media store stores package packages delivery deliv
         for (const id of await tabs2.portal().catch(() => [])) if (!keepTabs.has(id)) await chrome.tabs.remove(id).catch(() => {
         });
       }
-      if (tabId != null && !keepTabs.has(tabId)) await chrome.tabs.remove(tabId).catch(() => {
-      });
+      if (page && tabId != null && !keepTabs.has(tabId)) await closePageWindow(page);
       running2 = false;
     }
   }
@@ -4576,6 +4576,7 @@ product products print pdf qr media store stores package packages delivery deliv
     }, KEEPALIVE_MS4);
     const opened = /* @__PURE__ */ new Set();
     const kept = /* @__PURE__ */ new Set();
+    const windows = /* @__PURE__ */ new Map();
     const watchers = [];
     const cameras = /* @__PURE__ */ new Map();
     const run = async (tabId, func, args, world) => {
@@ -4584,10 +4585,14 @@ product products print pdf qr media store stores package packages delivery deliv
     };
     return {
       async open(url) {
-        const tab = await chrome.tabs.create({ url, active: false });
-        if (tab.id == null) throw new Error("no tab id");
-        opened.add(tab.id);
-        return tab.id;
+        const page = await openPageWindow(url);
+        if (page.tabId == null) {
+          await closePageWindow(page);
+          throw new Error("no tab id");
+        }
+        opened.add(page.tabId);
+        if (page.windowId != null) windows.set(page.tabId, page.windowId);
+        return page.tabId;
       },
       watch(opener) {
         const w = watchNewTabs2(opener, hosts);
@@ -4638,9 +4643,9 @@ product products print pdf qr media store stores package packages delivery deliv
           for (const id of await w.portal().catch(() => [])) opened.add(id);
           w.stop();
         }
-        for (const id of opened) if (!kept.has(id)) await chrome.tabs.remove(id).catch(() => {
-        });
+        for (const id of opened) if (!kept.has(id)) await closePageWindow({ tabId: id, windowId: windows.get(id) });
         opened.clear();
+        windows.clear();
       },
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       now: () => Date.now()
@@ -6047,9 +6052,10 @@ product products print pdf qr media store stores package packages delivery deliv
       });
     }, KEEPALIVE_MS6);
     let tabId;
+    let page;
     try {
-      const tab = await chrome.tabs.create({ url: plan.labelUrl, active: false });
-      tabId = tab.id;
+      page = await openPageWindow(plan.labelUrl);
+      tabId = page.tabId;
       if (tabId == null) return { status: "failed", error: "tab failed to open" };
       let found = {};
       let text = "";
@@ -6114,8 +6120,7 @@ product products print pdf qr media store stores package packages delivery deliv
     } finally {
       clearInterval(keep);
       running3 = false;
-      if (tabId != null) await chrome.tabs.remove(tabId).catch(() => {
-      });
+      if (page) await closePageWindow(page);
     }
   }
 
@@ -6372,8 +6377,8 @@ product products print pdf qr media store stores package packages delivery deliv
   var RUN_TAB_KEY2 = "costcoRunTab";
   var KEEPALIVE_MS7 = 2e4;
   var store3 = () => chrome.storage.local;
-  async function rememberRunTab2(tabId) {
-    const rec = { commandId: currentCommandId, tabId, startedAt: Date.now() };
+  async function rememberRunTab2(page) {
+    const rec = { commandId: currentCommandId, tabId: page.tabId, windowId: page.windowId, startedAt: Date.now() };
     try {
       await store3().set({ [RUN_TAB_KEY2]: rec });
     } catch {
@@ -6405,8 +6410,9 @@ product products print pdf qr media store stores package packages delivery deliv
       await store3().remove(RUN_TAB_KEY2);
       if (typeof rec.tabId === "number") {
         const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
-        if (tab && isCostcoUrl(tab.url)) await chrome.tabs.remove(rec.tabId).catch(() => {
-        });
+        if (tab && isCostcoUrl(tab.url)) {
+          await closePageWindow({ tabId: rec.tabId, windowId: typeof rec.windowId === "number" && tab.windowId === rec.windowId ? rec.windowId : void 0 });
+        }
       }
       return typeof rec.commandId === "number" ? rec.commandId : null;
     } catch {
@@ -6415,17 +6421,23 @@ product products print pdf qr media store stores package packages delivery deliv
       sweeping = false;
     }
   }
+  var pages = /* @__PURE__ */ new Map();
   async function openTab() {
-    const tab = await chrome.tabs.create({ url: ordersUrl(), active: false });
-    if (tab.id == null) throw new Error("could not open a tab");
-    await rememberRunTab2(tab.id);
-    return tab.id;
+    const page = await openPageWindow(ordersUrl());
+    if (page.tabId == null) {
+      await closePageWindow(page);
+      throw new Error("could not open a tab");
+    }
+    pages.set(page.tabId, page);
+    await rememberRunTab2(page);
+    return page.tabId;
   }
   async function closeTab(tabId) {
     if (tabId == null) return;
     await captureDiag(tabId);
-    chrome.tabs.remove(tabId).catch(() => {
-    });
+    const page = pages.get(tabId) ?? { tabId };
+    pages.delete(tabId);
+    await closePageWindow(page);
   }
   async function inPage(tabId, func, args = []) {
     try {
@@ -7521,8 +7533,8 @@ product products print pdf qr media store stores package packages delivery deliv
           clearTimeout(timeoutId);
           settle({ ok, rateCount });
         });
-        chrome.tabs.create({ url, active: false }).then((tab) => {
-          if (tab.id) openedTabId = tab.id;
+        openPageWindow(url).then((page) => {
+          if (page.tabId) openedTabId = page.tabId;
         }).catch(() => {
           clearTimeout(timeoutId);
           pendingCbmScrapes.delete(merchant);

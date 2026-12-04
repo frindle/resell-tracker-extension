@@ -18,6 +18,7 @@ import { clickNext, clickOpen, enterEmail, keepInTab, pageText, settings, type L
 import { cardCamera } from './egiftShot';
 import { realClickAt } from './realClick';
 import { bringToFront } from './tabFront';
+import { closePageWindow, openPageWindow, type OpenPage } from './pageWindow';
 
 const KEEPALIVE_MS = 20_000;
 
@@ -112,6 +113,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
   const keep = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, KEEPALIVE_MS);
   const cfg = settings();
   let tabId: number | undefined;
+  let page: OpenPage | undefined;
   let tabs: ReturnType<typeof watchNewTabs> | null = null;
   let cards = 0;
   let saved = 0;
@@ -131,8 +133,8 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
     if (!isAllowedEgiftLink(info.link)) return egiftReport(0, 0, 'link-rejected');
 
     step = 'tab';
-    const tab = await chrome.tabs.create({ url: info.link, active: false });
-    tabId = tab.id;
+    page = await openPageWindow(info.link);
+    tabId = page.tabId;
     if (tabId == null) return egiftReport(0, 0, 'error-tab');
 
     // The portal asks for the address used at Costco before it shows the order.
@@ -228,7 +230,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
       tabs.stop();
       for (const id of await tabs.portal().catch(() => [])) if (!keepTabs.has(id)) await chrome.tabs.remove(id).catch(() => {});
     }
-    if (tabId != null && !keepTabs.has(tabId)) await chrome.tabs.remove(tabId).catch(() => {});
+    if (page && tabId != null && !keepTabs.has(tabId)) await closePageWindow(page);
     running = false;
   }
 }

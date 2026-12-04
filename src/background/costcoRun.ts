@@ -1,9 +1,10 @@
-import { captureDiag } from './diagCapture';
+import { captureDiag } from './diagCapture.ts';
 import {
   costcoAppId, COSTCO_SIGN_IN_MESSAGE, COSTCO_TIMEOUT_MESSAGE, isCostcoUrl, judgeDeadline, judgeTab, mapOrderDetails, noDetailsMessage,
   type CostcoOrderDetails, type CostcoOrderRow, type CostcoOutcome, type TabLook,
-} from '../lib/costcoCommand';
-import { getScrape } from '../lib/scrapeConfig';
+} from '../lib/costcoCommand.ts';
+import { getScrape } from '../lib/scrapeConfig.ts';
+import { closePageWindow, openPageWindow, type OpenPage } from './pageWindow.ts';
 
 // Costco commands that run with nobody at the browser. Each run opens its own
 // background tab, always closes it, never waits without a limit, and says so
@@ -61,10 +62,10 @@ const RUN_TAB_KEY = 'costcoRunTab';
 const KEEPALIVE_MS = 20_000;
 const store = () => chrome.storage.local;
 
-type RunRecord = { commandId?: number | null; tabId?: number; startedAt?: number };
+type RunRecord = { commandId?: number | null; tabId?: number; windowId?: number; startedAt?: number };
 
-async function rememberRunTab(tabId: number) {
-  const rec: RunRecord = { commandId: currentCommandId, tabId, startedAt: Date.now() };
+async function rememberRunTab(page: OpenPage) {
+  const rec: RunRecord = { commandId: currentCommandId, tabId: page.tabId, windowId: page.windowId, startedAt: Date.now() };
   try { await store().set({ [RUN_TAB_KEY]: rec }); } catch { /* best-effort */ }
 }
 async function forgetRunTab() {
@@ -87,27 +88,37 @@ export async function closeOrphanCostcoTab(): Promise<number | null> {
     if (!rec) return null;
     await store().remove(RUN_TAB_KEY);
     if (typeof rec.tabId === 'number') {
-      // Only a costco.com page: a stored id can name some other tab after a browser restart.
+      // Only a costco.com page: a stored id can name some other tab after a browser restart. Its window
+      // (the run's own) is closed under the same check.
       const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
-      if (tab && isCostcoUrl(tab.url)) await chrome.tabs.remove(rec.tabId).catch(() => {});
+      if (tab && isCostcoUrl(tab.url)) {
+        await closePageWindow({ tabId: rec.tabId, windowId: typeof rec.windowId === 'number' && tab.windowId === rec.windowId ? rec.windowId : undefined });
+      }
     }
     return typeof rec.commandId === 'number' ? rec.commandId : null;
   } catch { return null; } finally { sweeping = false; }
 }
 
+/** Open pages by tab id, so the run closes the window its page came in. */
+const pages = new Map<number, OpenPage>();
+
 async function openTab(): Promise<number> {
-  // Not active and no window of its own: it should not pull focus from whatever is open.
-  const tab = await chrome.tabs.create({ url: ordersUrl(), active: false });
-  if (tab.id == null) throw new Error('could not open a tab');
-  await rememberRunTab(tab.id);
-  return tab.id;
+  // A minimized, unfocused window of its own: a browser with no window open has no current window for a
+  // plain tab ("No current window"), and the page should not pull focus from whatever is open.
+  const page = await openPageWindow(ordersUrl());
+  if (page.tabId == null) { await closePageWindow(page); throw new Error('could not open a tab'); }
+  pages.set(page.tabId, page);
+  await rememberRunTab(page);
+  return page.tabId;
 }
 
 async function closeTab(tabId: number | undefined) {
   if (tabId == null) return;
   // The page as it is now, kept for the failure report if this run ends badly (a success never reads it).
   await captureDiag(tabId);
-  chrome.tabs.remove(tabId).catch(() => {});
+  const page = pages.get(tabId) ?? { tabId };
+  pages.delete(tabId);
+  await closePageWindow(page);
 }
 
 async function inPage<T>(tabId: number, func: (...a: never[]) => T, args: unknown[] = []): Promise<T | null> {

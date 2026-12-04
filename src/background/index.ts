@@ -4,6 +4,7 @@ import { ensureTrackerScriptRegistered } from '../lib/tracker-script';
 import { handleCapture, flushQueue, getCaptureStatus, getLastRun } from './amazonCapture';
 import { startAmazonRun, startTrackingRun, startVisitRun, closeOrphanRunTab, notifyOutcome, notePage, isRunTab, isTrackRunTab, amazonRunActive } from './amazonRun';
 import { runCarrierItems, parseCarrierPayload, carrierRunActive, closeOrphanCarrierPage } from './carrierRun';
+import { openPageWindow } from './pageWindow';
 import { runEgiftOrder, egiftRunActive } from './egiftRun';
 import { runEgiftPlan } from './egiftPlan';
 import { closeOrphanPlanPages } from './plan2Driver';
@@ -970,8 +971,9 @@ async function runScrapeCbm(trackerBase: string, headers: Record<string, string>
         settle({ ok, rateCount });
       });
 
-      chrome.tabs.create({ url, active: false })
-        .then(tab => { if (tab.id) openedTabId = tab.id; })
+      // A window of its own: the run is unattended and the browser may have no window open.
+      openPageWindow(url)
+        .then(page => { if (page.tabId) openedTabId = page.tabId; })
         .catch(() => {
           clearTimeout(timeoutId);
           pendingCbmScrapes.delete(merchant);
