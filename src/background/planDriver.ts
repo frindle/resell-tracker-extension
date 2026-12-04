@@ -84,7 +84,7 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
       return r.ok;
     },
     async keepInTab(tab) { await run(tab, keepInTab, [], 'MAIN'); },
-    async showTab(tab) { if (opened.has(tab)) await bringToFront(tab); },
+    async showTab(tab) { if (opened.has(tab)) await bringToFront(tab, windows.get(tab)); },
     keepOpen(tab) { if (opened.has(tab)) kept.add(tab); },
     async closeAll() {
       clearInterval(keep);

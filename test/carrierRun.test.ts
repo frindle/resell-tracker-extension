@@ -75,20 +75,24 @@ test('reads a page in a minimized, unfocused window and closes the window', asyn
   assert.equal(log.windowOpts[0].focused, false);
   assert.match(log.windowOpts[0].url, /^https:\/\/www\.fedex\.com\/fedextrack\/\?trknbr=/);
   assert.deepEqual(log.tabOpts, [], 'no plain tab: a browser with no window open has nowhere to put one');
-  assert.deepEqual(log.removedWindows, [3]);
+  assert.deepEqual(log.removedTabs, [7]);
+  assert.deepEqual(log.removedWindows, [], 'only the run\'s tab is removed; the browser closes the empty window');
   assert.deepEqual(log.store, {}, 'the open-page record is cleared');
 });
 
 test('the window is closed on every failure too', async () => {
   let log = stub({ page: body('Loading', 'FedEx') });
   await runCarrierItems([item], ok, ['delivered'], FAST);
-  assert.deepEqual(log.removedWindows, [3]);
+  assert.deepEqual(log.removedTabs, [7]);
+  assert.deepEqual(log.removedWindows, [], 'only the run\'s tab is removed; the browser closes the empty window');
   log = stub({ page: body('delivered') });
   await runCarrierItems([item], async () => { throw new Error('boom'); }, ['delivered'], FAST);
-  assert.deepEqual(log.removedWindows, [3]);
+  assert.deepEqual(log.removedTabs, [7]);
+  assert.deepEqual(log.removedWindows, [], 'only the run\'s tab is removed; the browser closes the empty window');
   log = stub({ page: body(FEDEX_NOT_FOUND) });
   await runCarrierItems([item], ok, ['delivered'], FAST);
-  assert.deepEqual(log.removedWindows, [3]);
+  assert.deepEqual(log.removedTabs, [7]);
+  assert.deepEqual(log.removedWindows, [], 'only the run\'s tab is removed; the browser closes the empty window');
 });
 
 test('falls back to a background tab when the window cannot be made, and closes the tab', async () => {
@@ -197,7 +201,8 @@ test('a window left by a run the browser cut short is closed on worker start', a
   const log = stub({});
   log.store.carrierRunPage = { windowId: 9, tabId: 11 };
   await closeOrphanCarrierPage();
-  assert.deepEqual(log.removedWindows, [9]);
+  assert.deepEqual(log.removedTabs, [11]);
+  assert.deepEqual(log.removedWindows, []);
   assert.deepEqual(log.store, {});
   const log2 = stub({});
   await closeOrphanCarrierPage();

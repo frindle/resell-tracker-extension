@@ -64,12 +64,19 @@ const store = () => chrome.storage.local;
 
 type RunRecord = { commandId?: number | null; tabId?: number; windowId?: number; startedAt?: number };
 
+// Session storage survives a worker restart but not a browser restart, so a marker kept there says the
+// stored tab id still belongs to this browser session. After a browser restart ids are reused, and a
+// stored one may name the person's own costco.com tab: such a record is dropped without closing anything.
+const sessionStore = () => (chrome.storage.session as chrome.storage.StorageArea | undefined);
+
 async function rememberRunTab(page: OpenPage) {
   const rec: RunRecord = { commandId: currentCommandId, tabId: page.tabId, windowId: page.windowId, startedAt: Date.now() };
   try { await store().set({ [RUN_TAB_KEY]: rec }); } catch { /* best-effort */ }
+  try { await sessionStore()?.set({ [RUN_TAB_KEY]: rec.startedAt }); } catch { /* best-effort */ }
 }
 async function forgetRunTab() {
   try { await store().remove(RUN_TAB_KEY); } catch { /* best-effort */ }
+  try { await sessionStore()?.remove(RUN_TAB_KEY); } catch { /* best-effort */ }
 }
 async function keepAwake<T>(work: () => Promise<T>): Promise<T> {
   const t = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, KEEPALIVE_MS);
@@ -87,13 +94,13 @@ export async function closeOrphanCostcoTab(): Promise<number | null> {
     const rec = got[RUN_TAB_KEY] as RunRecord | undefined;
     if (!rec) return null;
     await store().remove(RUN_TAB_KEY);
-    if (typeof rec.tabId === 'number') {
-      // Only a costco.com page: a stored id can name some other tab after a browser restart. Its window
-      // (the run's own) is closed under the same check.
+    const mark = (await sessionStore()?.get(RUN_TAB_KEY).catch(() => undefined))?.[RUN_TAB_KEY];
+    await sessionStore()?.remove(RUN_TAB_KEY).catch(() => {});
+    // Only a tab this browser session opened (the marker matches this record), and only while it is still a
+    // costco.com page. Only the tab is closed, never its window.
+    if (typeof rec.tabId === 'number' && typeof rec.startedAt === 'number' && mark === rec.startedAt) {
       const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
-      if (tab && isCostcoUrl(tab.url)) {
-        await closePageWindow({ tabId: rec.tabId, windowId: typeof rec.windowId === 'number' && tab.windowId === rec.windowId ? rec.windowId : undefined });
-      }
+      if (tab && isCostcoUrl(tab.url)) await closePageWindow({ tabId: rec.tabId });
     }
     return typeof rec.commandId === 'number' ? rec.commandId : null;
   } catch { return null; } finally { sweeping = false; }
