@@ -6,6 +6,8 @@ import { describeScrapeStatus, getScrape, initScrapeConfig, readPath, SCRAPE_STA
 import { firstGroup as walmartFirstGroup, groupItemName, nextDataOrder } from '../lib/walmartData';
 import { describePlanStatus, PLAN_STATUS_KEY } from '../lib/planRemote';
 import { approvalUrl, beginPairing, checkSecret, localPairingStore, PAIRING_POLL_MS, stepPairing, trackerBase } from '../lib/pairing';
+import { PORTAL_NUDGE_KEY, originsForRetailers } from '../lib/portalNudge';
+import { syncPortalNudgeScript } from '../lib/portalNudgeScripts';
 import { GROUP_LINKS_KEY, GROUP_SITES, originsForGroup, type GroupLinkSettings } from '../lib/groupLinks';
 import { syncGroupLinkScripts } from '../lib/groupLinkScripts';
 import { extensionBrowser } from '../lib/browserTarget';
@@ -142,8 +144,33 @@ async function initGroupLinks() {
   }
 }
 
+async function initPortalNudge() {
+  const cb = document.getElementById('portalNudge') as HTMLInputElement;
+  const status = document.getElementById('portalNudgeStatus')!;
+  const got = await chrome.storage.sync.get(PORTAL_NUDGE_KEY).catch(() => ({} as Record<string, unknown>));
+  cb.checked = got[PORTAL_NUDGE_KEY] === true;
+  cb.addEventListener('change', () => {
+    const on = cb.checked;
+    // permissions.request must be the first call in the handler (Brave drops the gesture after an await).
+    const granting = on ? chrome.permissions.request({ origins: originsForRetailers() }).catch(() => false) : Promise.resolve(true);
+    (async () => {
+      if (on && !(await granting)) {
+        cb.checked = false;
+        status.textContent = 'Portal banner: permission not granted.';
+        status.className = 'status fail';
+        return;
+      }
+      await chrome.storage.sync.set({ [PORTAL_NUDGE_KEY]: on });
+      await syncPortalNudgeScript();
+      status.textContent = `Portal banner ${on ? 'on' : 'off'}. Reload open retailer tabs.`;
+      status.className = 'status ok';
+    })();
+  });
+}
+
 async function init() {
   initGroupLinks().catch(() => {});
+  initPortalNudge().catch(() => {});
   const settings = await getSettings();
 
   (document.getElementById('trackerUrl') as HTMLInputElement).value = settings.trackerUrl;

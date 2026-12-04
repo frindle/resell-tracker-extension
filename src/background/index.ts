@@ -4,7 +4,9 @@ import { ensureTrackerScriptRegistered } from '../lib/tracker-script';
 import { handleCapture, flushQueue, getCaptureStatus, getLastRun } from './amazonCapture';
 import { startAmazonRun, startTrackingRun, startVisitRun, closeOrphanRunTab, notifyOutcome, notePage, isRunTab, isTrackRunTab, amazonRunActive } from './amazonRun';
 import { runCarrierItems, parseCarrierPayload, carrierRunActive, closeOrphanCarrierPage } from './carrierRun';
-import { openPageWindow } from './pageWindow';
+import { createCbmScraper } from './cbmScrape';
+import { refreshPortalRates, parseRefreshPayload, type RefreshReport } from '../lib/portalRefresh';
+import { initPortalNudge } from './portalNudge';
 import { runEgiftOrder, egiftRunActive } from './egiftRun';
 import { runEgiftPlan } from './egiftPlan';
 import { closeOrphanPlanPages } from './plan2Driver';
@@ -27,6 +29,7 @@ import { classifyGroup, isBgCommitmentWrite } from '../lib/apiSpyMatch';
 import { localPairingStore, stepPairing } from '../lib/pairing';
 import { savePaired } from '../lib/storage';
 import { syncGroupLinkScripts } from '../lib/groupLinkScripts';
+import { syncPortalNudgeScript } from '../lib/portalNudgeScripts';
 
 const ICON_PATHS_CHROME = { 16: 'icons/icon16.png', 32: 'icons/icon32.png', 48: 'icons/icon48.png', 128: 'icons/icon128.png' };
 const ICON_PATH_FIREFOX = 'icons/icon.svg';
@@ -87,6 +90,7 @@ chrome.runtime.onInstalled.addListener(() => {
   pollAndExecuteCommands().catch(console.error);
   reregisterTrackerScript();
   syncGroupLinkScripts().catch(() => {});
+  syncPortalNudgeScript().catch(() => {});
 });
 chrome.runtime.onStartup.addListener(() => {
   setToolbarIcon();
@@ -96,6 +100,7 @@ chrome.runtime.onStartup.addListener(() => {
   pollAndExecuteCommands().catch(console.error);
   reregisterTrackerScript();
   syncGroupLinkScripts().catch(() => {});
+  syncPortalNudgeScript().catch(() => {});
 });
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === 'scrapeConfig') refreshScrapeConfig().catch(() => {});
@@ -252,10 +257,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     try {
       const u = new URL(String(message.url));
       if (sender.tab && (u.protocol === 'https:' || u.protocol === 'http:')) {
-        chrome.tabs.create({ url: u.toString(), active: !message.background, openerTabId: sender.tab.id, index: sender.tab.index + 1 });
+        // The new tab is a portal visit (the /go page leads on to the retailer): no "use a portal" banner there.
+        chrome.tabs.create({ url: u.toString(), active: !message.background, openerTabId: sender.tab.id, index: sender.tab.index + 1 })
+          .then(t => { if (t?.id != null) nudge.markSkipTab(t.id).catch(() => {}); })
+          .catch(() => {});
       }
     } catch { /* ignore a bad url */ }
     return;
+  }
+
+  if (message.type === 'PORTAL_NUDGE_CHECK' || message.type === 'PORTAL_NUDGE_OPEN' || message.type === 'PORTAL_NUDGE_SNOOZE') {
+    const reply = nudge.handle(message, sender);
+    if (!reply) return;
+    reply.then(sendResponse).catch(() => sendResponse({ show: false }));
+    return true;
   }
 
   if (message.type === 'PING') {
@@ -534,11 +549,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
         } catch { ok = false; }
       }
-      const resolve = pendingCbmScrapes.get(merchant);
-      if (resolve) {
-        pendingCbmScrapes.delete(merchant);
-        resolve(ok, rateCount);
-      }
+      cbm.done(merchant, ok, rateCount);
       if (tabId) chrome.tabs.remove(tabId).catch(() => {});
     })();
     return;
@@ -873,6 +884,18 @@ async function pollAndExecuteCommands() {
       } else if (cmd.type === 'SYNC_WALMART') result = await runSyncCommand('Walmart');
       else if (cmd.type === 'SYNC_BIGSKY') result = await runSyncCommand('BigSkyBuyers');
       else if (cmd.type === 'SCRAPE_CBM') result = await runScrapeCbm(base, headers, cmd.payload);
+      else if (cmd.type === 'REFRESH_PORTAL_RATES') {
+        const merchants = parseRefreshPayload(cmd.payload);
+        if (!merchants) { await patchCommand(base, cmd.id, 'failed', headers, { error: 'bad payload' }); continue; }
+        if (refreshRunning) { await patchCommand(base, cmd.id, 'failed', headers, { error: 'a portal-rate refresh is already running' }); continue; }
+        refreshRunning = true;
+        let report: RefreshReport;
+        try { report = await runRefreshPortalRates(merchants); } finally { refreshRunning = false; }
+        // Some pages read is 'done'; none read (and at least one tried) is 'failed', with the same per-merchant counts.
+        const status = report.refreshed > 0 || report.failed === 0 ? 'done' : 'failed';
+        await patchCommand(base, cmd.id, status, headers, status === 'failed' ? { ...report, error: 'no store page could be read' } : report);
+        continue;
+      }
       else {
         // A type this build does not know (the tracker is newer): say so instead of a blank "done".
         await patchCommand(base, cmd.id, 'failed', headers, { error: `unknown command ${String(cmd.type).slice(0, 40)}: reload or update the extension` });
@@ -927,8 +950,22 @@ async function runSyncCommand(platform: string): Promise<unknown> {
   });
 }
 
-// Pending CBM scrapes: maps merchant → resolve function
-const pendingCbmScrapes = new Map<string, (ok: boolean, count: number) => void>();
+// Cashback Monitor store pages, each read in a page window of its own (src/background/cbmScrape.ts).
+const cbm = createCbmScraper();
+const nudge = initPortalNudge();
+let refreshRunning = false;
+const sleepMs = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+/** REFRESH_PORTAL_RATES: the named merchants' store pages, a few seconds apart; each page's rates are posted by CBM_SCRAPE_DONE. */
+async function runRefreshPortalRates(merchants: string[]): Promise<RefreshReport> {
+  await initScrapeConfig();
+  const S = getScrape('cashbackmonitor');
+  return refreshPortalRates(merchants, {
+    storeUrl: m => cbmStoreUrl(m, S),
+    scrape: (m, url) => cbm.scrape(m, url, S.timeoutsMs.scrapeMs),
+    sleep: sleepMs,
+  });
+}
 
 async function runScrapeCbm(trackerBase: string, headers: Record<string, string>, rawPayload: string | null): Promise<unknown> {
   // Get merchant list: prefer command payload, fall back to /api/bfmr/vendors
@@ -946,42 +983,13 @@ async function runScrapeCbm(trackerBase: string, headers: Record<string, string>
 
   // Open CBM page for each merchant sequentially, wait for content script to report back
   await initScrapeConfig();
-  const cbm = getScrape('cashbackmonitor');
+  const S = getScrape('cashbackmonitor');
   for (const merchant of merchants) {
-    const url = cbmStoreUrl(merchant, cbm);
+    const url = cbmStoreUrl(merchant, S);
     if (!url) { results.push({ merchant, ok: false, rateCount: 0 }); continue; }
-
-    const result = await new Promise<{ ok: boolean; rateCount: number }>(resolve => {
-      let openedTabId: number | undefined;
-      let settled = false;
-      const settle = (val: { ok: boolean; rateCount: number }) => {
-        if (settled) return;
-        settled = true;
-        resolve(val);
-      };
-
-      const timeoutId = setTimeout(() => {
-        pendingCbmScrapes.delete(merchant);
-        if (openedTabId) chrome.tabs.remove(openedTabId).catch(() => {});
-        settle({ ok: false, rateCount: 0 });
-      }, cbm.timeoutsMs.scrapeMs);
-
-      pendingCbmScrapes.set(merchant, (ok, rateCount) => {
-        clearTimeout(timeoutId);
-        settle({ ok, rateCount });
-      });
-
-      // A window of its own: the run is unattended and the browser may have no window open.
-      openPageWindow(url)
-        .then(page => { if (page.tabId) openedTabId = page.tabId; })
-        .catch(() => {
-          clearTimeout(timeoutId);
-          pendingCbmScrapes.delete(merchant);
-          settle({ ok: false, rateCount: 0 });
-        });
-    });
-
-    results.push({ merchant, ...result });
+    // A window of its own: the run is unattended and the browser may have no window open.
+    const r = await cbm.scrape(merchant, url, S.timeoutsMs.scrapeMs);
+    results.push({ merchant, ok: r.ok, rateCount: r.rateCount });
   }
 
   return { merchants: results };

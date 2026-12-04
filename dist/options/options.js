@@ -2381,6 +2381,72 @@
     }
   });
 
+  // src/lib/portalNudge.ts
+  function originsForRetailers(domains = RETAILER_DOMAINS) {
+    return domains.flatMap((d) => [`https://*.${d}/*`, `https://${d}/*`]);
+  }
+  var import_browser_polyfill_min14, PORTAL_NUDGE_KEY, CACHE_TTL_MS, ERROR_TTL_MS, SNOOZE_MS, RETAILER_DOMAINS;
+  var init_portalNudge = __esm({
+    "src/lib/portalNudge.ts"() {
+      "use strict";
+      import_browser_polyfill_min14 = __toESM(require_browser_polyfill_min(), 1);
+      init_groupLinks();
+      PORTAL_NUDGE_KEY = "portalNudge";
+      CACHE_TTL_MS = 6 * 60 * 60 * 1e3;
+      ERROR_TTL_MS = 10 * 60 * 1e3;
+      SNOOZE_MS = 24 * 60 * 60 * 1e3;
+      RETAILER_DOMAINS = [
+        "amazon.com",
+        "walmart.com",
+        "target.com",
+        "bestbuy.com",
+        "homedepot.com",
+        "lowes.com",
+        "costco.com",
+        "staples.com",
+        "officedepot.com",
+        "macys.com",
+        "kohls.com",
+        "newegg.com",
+        "dell.com",
+        "samsclub.com",
+        "bhphotovideo.com",
+        "gamestop.com"
+      ];
+    }
+  });
+
+  // src/lib/portalNudgeScripts.ts
+  async function isNudgeEnabled() {
+    const got = await chrome.storage.sync.get(PORTAL_NUDGE_KEY).catch(() => ({}));
+    return got[PORTAL_NUDGE_KEY] === true;
+  }
+  async function syncPortalNudgeScript() {
+    try {
+      await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] });
+    } catch {
+    }
+    if (!await isNudgeEnabled()) return;
+    const origins = originsForRetailers();
+    if (!await chrome.permissions.contains({ origins }).catch(() => false)) return;
+    await chrome.scripting.registerContentScripts([{
+      id: SCRIPT_ID,
+      matches: origins,
+      js: ["content/portal-nudge.js"],
+      runAt: "document_idle"
+    }]).catch(() => {
+    });
+  }
+  var import_browser_polyfill_min15, SCRIPT_ID;
+  var init_portalNudgeScripts = __esm({
+    "src/lib/portalNudgeScripts.ts"() {
+      "use strict";
+      import_browser_polyfill_min15 = __toESM(require_browser_polyfill_min(), 1);
+      init_portalNudge();
+      SCRIPT_ID = "portal-nudge";
+    }
+  });
+
   // src/lib/groupLinkScripts.ts
   async function syncGroupLinkScripts() {
     const got = await chrome.storage.sync.get(GROUP_LINKS_KEY).catch(() => ({}));
@@ -2402,11 +2468,11 @@
       });
     }
   }
-  var import_browser_polyfill_min14, idFor;
+  var import_browser_polyfill_min16, idFor;
   var init_groupLinkScripts = __esm({
     "src/lib/groupLinkScripts.ts"() {
       "use strict";
-      import_browser_polyfill_min14 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min16 = __toESM(require_browser_polyfill_min(), 1);
       init_groupLinks();
       idFor = (s) => `group-links-${s.key}`;
     }
@@ -2416,18 +2482,18 @@
   function extensionBrowser(extensionBaseUrl) {
     return extensionBaseUrl.startsWith("moz-extension://") ? "firefox" : "chrome";
   }
-  var import_browser_polyfill_min15;
+  var import_browser_polyfill_min17;
   var init_browserTarget = __esm({
     "src/lib/browserTarget.ts"() {
       "use strict";
-      import_browser_polyfill_min15 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min17 = __toESM(require_browser_polyfill_min(), 1);
     }
   });
 
   // src/options/options.ts
   var require_options = __commonJS({
     "src/options/options.ts"() {
-      var import_browser_polyfill_min16 = __toESM(require_browser_polyfill_min());
+      var import_browser_polyfill_min18 = __toESM(require_browser_polyfill_min());
       init_storage();
       init_api();
       init_tracker_script();
@@ -2435,6 +2501,8 @@
       init_walmartData();
       init_planRemote();
       init_pairing();
+      init_portalNudge();
+      init_portalNudgeScripts();
       init_groupLinks();
       init_groupLinkScripts();
       init_browserTarget();
@@ -2560,8 +2628,32 @@
           box.append(label);
         }
       }
+      async function initPortalNudge() {
+        const cb = document.getElementById("portalNudge");
+        const status = document.getElementById("portalNudgeStatus");
+        const got = await chrome.storage.sync.get(PORTAL_NUDGE_KEY).catch(() => ({}));
+        cb.checked = got[PORTAL_NUDGE_KEY] === true;
+        cb.addEventListener("change", () => {
+          const on = cb.checked;
+          const granting = on ? chrome.permissions.request({ origins: originsForRetailers() }).catch(() => false) : Promise.resolve(true);
+          (async () => {
+            if (on && !await granting) {
+              cb.checked = false;
+              status.textContent = "Portal banner: permission not granted.";
+              status.className = "status fail";
+              return;
+            }
+            await chrome.storage.sync.set({ [PORTAL_NUDGE_KEY]: on });
+            await syncPortalNudgeScript();
+            status.textContent = `Portal banner ${on ? "on" : "off"}. Reload open retailer tabs.`;
+            status.className = "status ok";
+          })();
+        });
+      }
       async function init() {
         initGroupLinks().catch(() => {
+        });
+        initPortalNudge().catch(() => {
         });
         const settings = await getSettings();
         document.getElementById("trackerUrl").value = settings.trackerUrl;

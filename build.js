@@ -18,6 +18,7 @@ const contentEntries = {
   'content/bigskybuyers': 'src/content/bigskybuyers.ts',
   'content/cashbackmonitor': 'src/content/cashbackmonitor.ts',
   'content/group-links': 'src/content/group-links.ts',
+  'content/portal-nudge': 'src/content/portal-nudge.ts',
   'content/api-spy-bridge': 'src/content/api-spy-bridge.ts',
   'content/tracker-status': 'src/content/tracker-status.ts',
   'options/options': 'src/options/options.ts',

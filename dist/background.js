@@ -519,18 +519,18 @@ product products print pdf qr media store stores package packages delivery deliv
     if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return fail("version must be a positive integer");
     if (!isPlainObject(raw.sites)) return fail("sites must be an object");
     const sites = {};
-    for (const [siteKey, siteRaw] of Object.entries(raw.sites)) {
-      if (!SITE_RE.test(siteKey)) return fail(`bad site key "${siteKey}"`);
-      if (!isPlainObject(siteRaw)) return fail(`site "${siteKey}" must be an object`);
+    for (const [siteKey2, siteRaw] of Object.entries(raw.sites)) {
+      if (!SITE_RE.test(siteKey2)) return fail(`bad site key "${siteKey2}"`);
+      if (!isPlainObject(siteRaw)) return fail(`site "${siteKey2}" must be an object`);
       for (const k of Object.keys(siteRaw)) {
-        if (!SCRAPE_CATEGORIES.includes(k)) return fail(`site "${siteKey}": unknown key "${k}"`);
+        if (!SCRAPE_CATEGORIES.includes(k)) return fail(`site "${siteKey2}": unknown key "${k}"`);
       }
       const site = { selectors: {}, labels: {}, patterns: {}, urls: {}, timeoutsMs: {} };
       for (const cat of SCRAPE_CATEGORIES) {
         const group = siteRaw[cat];
-        if (!isPlainObject(group)) return fail(`site "${siteKey}": ${cat} must be an object`);
+        if (!isPlainObject(group)) return fail(`site "${siteKey2}": ${cat} must be an object`);
         for (const [name2, value] of Object.entries(group)) {
-          const where = `${siteKey}.${cat}.${name2}`;
+          const where = `${siteKey2}.${cat}.${name2}`;
           if (!NAME_RE.test(name2)) return fail(`bad entry name "${where}"`);
           if (cat === "timeoutsMs") {
             if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_MS) return fail(`${where} must be an integer 0..${MAX_MS}`);
@@ -549,7 +549,7 @@ product products print pdf qr media store stores package packages delivery deliv
           site[cat][name2] = value;
         }
       }
-      sites[siteKey] = site;
+      sites[siteKey2] = site;
     }
     return { ok: true, config: { version, sites } };
   }
@@ -685,11 +685,11 @@ product products print pdf qr media store stores package packages delivery deliv
       return null;
     }
   }
-  function getScrape(siteKey) {
-    const hit = resolved.get(siteKey);
+  function getScrape(siteKey2) {
+    const hit = resolved.get(siteKey2);
     if (hit) return hit;
-    const def = Object.prototype.hasOwnProperty.call(BUNDLED_SCRAPE_CONFIG.sites, siteKey) ? BUNDLED_SCRAPE_CONFIG.sites[siteKey] : void 0;
-    const cur = Object.prototype.hasOwnProperty.call(active.sites, siteKey) ? active.sites[siteKey] : void 0;
+    const def = Object.prototype.hasOwnProperty.call(BUNDLED_SCRAPE_CONFIG.sites, siteKey2) ? BUNDLED_SCRAPE_CONFIG.sites[siteKey2] : void 0;
+    const cur = Object.prototype.hasOwnProperty.call(active.sites, siteKey2) ? active.sites[siteKey2] : void 0;
     const out = {
       selectors: { ...def?.selectors, ...cur?.selectors },
       labels: { ...def?.labels, ...cur?.labels },
@@ -711,7 +711,7 @@ product products print pdf qr media store stores package packages delivery deliv
         return (out.labels[name2] ?? "").split("|").filter(Boolean);
       }
     };
-    resolved.set(siteKey, out);
+    resolved.set(siteKey2, out);
     return out;
   }
 
@@ -1628,6 +1628,386 @@ product products print pdf qr media store stores package packages delivery deliv
       running = false;
     }
     return { ok: done > 0, done, failed, lastNote: joinNotes(notes) };
+  }
+
+  // src/background/cbmScrape.ts
+  function createCbmScraper(deps2 = { open: openPageWindow, close: closePageWindow }) {
+    const pending2 = /* @__PURE__ */ new Map();
+    function scrape(merchant, url, timeoutMs) {
+      return new Promise((resolve) => {
+        let page;
+        let settled = false;
+        const finish = (o) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          pending2.delete(merchant);
+          if (page) deps2.close(page).catch(() => {
+          });
+          resolve(o);
+        };
+        const timer = setTimeout(() => finish({ ok: false, rateCount: 0, note: "page did not report in time" }), timeoutMs);
+        pending2.set(merchant, (ok, rateCount) => finish({ ok, rateCount, note: ok ? void 0 : "could not post rates to the tracker" }));
+        deps2.open(url).then((p) => {
+          page = p;
+          if (settled) deps2.close(p).catch(() => {
+          });
+        }).catch((e) => finish({ ok: false, rateCount: 0, note: `page did not open: ${String(e).slice(0, 80)}` }));
+      });
+    }
+    function done(merchant, ok, count) {
+      pending2.get(merchant)?.(ok, count);
+    }
+    return { scrape, done };
+  }
+
+  // src/lib/portalRefresh.ts
+  var REFRESH_GAP_MS = 4e3;
+  var MAX_MERCHANTS = 40;
+  function parseRefreshPayload(payloadJson) {
+    let p = null;
+    try {
+      p = payloadJson ? JSON.parse(payloadJson) : null;
+    } catch {
+      p = null;
+    }
+    if (!p || !Array.isArray(p.merchants)) return null;
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const m of p.merchants) {
+      const name2 = typeof m === "string" ? m.trim().slice(0, 80) : "";
+      if (seen.has(name2.toLowerCase())) continue;
+      seen.add(name2.toLowerCase());
+      out.push(name2);
+    }
+    return out.slice(0, MAX_MERCHANTS);
+  }
+  async function refreshPortalRates(merchants, d) {
+    const items = [];
+    let opened = 0;
+    for (const merchant of merchants) {
+      const url = merchant ? d.storeUrl(merchant) : "";
+      if (!url) {
+        items.push({ merchant, status: "skipped", rateCount: 0, note: "unknown merchant: no store page" });
+        continue;
+      }
+      if (opened++ > 0) await d.sleep(d.gapMs ?? REFRESH_GAP_MS);
+      try {
+        const r = await d.scrape(merchant, url);
+        if (r.ok) items.push({ merchant, status: "ok", rateCount: r.rateCount });
+        else items.push({ merchant, status: "failed", rateCount: 0, note: r.note ?? "failed" });
+      } catch (e) {
+        items.push({ merchant, status: "failed", rateCount: 0, note: String(e).slice(0, 100) });
+      }
+    }
+    return {
+      refreshed: items.filter((i) => i.status === "ok").length,
+      failed: items.filter((i) => i.status === "failed").length,
+      skipped: items.filter((i) => i.status === "skipped").length,
+      merchants: items
+    };
+  }
+
+  // src/background/portalNudge.ts
+  init_storage();
+
+  // src/lib/groupLinks.ts
+  var GROUP_SITES = [
+    { key: "bfmr", label: "BFMR", domain: "bfmr.com" },
+    { key: "bg", label: "BuyingGroup", domain: "buyinggroup.com" },
+    { key: "bigsky", label: "Big Sky Buyers", domain: "bigskybuyers.com" },
+    { key: "cok", label: "Cash Out Kings", domain: "thecashoutkings.com", note: "Only redirects your clicks; reads and sends nothing from the page." }
+  ];
+  var GROUP_LINKS_KEY = "groupLinkSites";
+  function isGroupEnabled(s, key) {
+    return s?.[key] === true;
+  }
+  function originsForGroup(site) {
+    return [`https://*.${site.domain}/*`, `https://${site.domain}/*`];
+  }
+  function siteForHost(hostname) {
+    const h = hostname.toLowerCase();
+    return GROUP_SITES.find((s) => h === s.domain || h.endsWith("." + s.domain)) ?? null;
+  }
+
+  // src/lib/portalNudge.ts
+  var PORTAL_NUDGE_KEY = "portalNudge";
+  var NUDGE_CACHE_KEY = "portalNudgeCache";
+  var NUDGE_SNOOZE_KEY = "portalNudgeSnooze";
+  var NUDGE_SKIP_TABS_KEY = "portalNudgeSkipTabs";
+  var CACHE_TTL_MS = 6 * 60 * 60 * 1e3;
+  var ERROR_TTL_MS = 10 * 60 * 1e3;
+  var SNOOZE_MS = 24 * 60 * 60 * 1e3;
+  var MAX_ENTRIES = 200;
+  var RETAILER_DOMAINS = [
+    "amazon.com",
+    "walmart.com",
+    "target.com",
+    "bestbuy.com",
+    "homedepot.com",
+    "lowes.com",
+    "costco.com",
+    "staples.com",
+    "officedepot.com",
+    "macys.com",
+    "kohls.com",
+    "newegg.com",
+    "dell.com",
+    "samsclub.com",
+    "bhphotovideo.com",
+    "gamestop.com"
+  ];
+  function originsForRetailers(domains = RETAILER_DOMAINS) {
+    return domains.flatMap((d) => [`https://*.${d}/*`, `https://${d}/*`]);
+  }
+  var hostIs = (host, domain) => host === domain || host.endsWith("." + domain);
+  function retailerForHost(hostname, domains = RETAILER_DOMAINS) {
+    const h = hostname.toLowerCase();
+    return domains.find((d) => hostIs(h, d)) ?? null;
+  }
+  function siteKey(hostname) {
+    return hostname.toLowerCase().replace(/^www\./, "");
+  }
+  var CLICK_PARAMS = [
+    "irclickid",
+    "ranmid",
+    "raneaid",
+    "ransiteid",
+    "cjevent",
+    "cjdata",
+    "awc",
+    "clickid",
+    "sscid",
+    "afsrc",
+    "tduid",
+    "ef_id",
+    "mbid",
+    "pjatid",
+    "pjid"
+  ];
+  var PORTAL_DOMAINS = [
+    "rakuten.com",
+    "ebates.com",
+    "topcashback.com",
+    "befrugal.com",
+    "capitaloneshopping.com",
+    "retailmenot.com",
+    "upromise.com",
+    "mypoints.com",
+    "swagbucks.com",
+    "ibotta.com",
+    "fatwallet.com",
+    "cashbackmonitor.com"
+  ];
+  function suppressReason(i) {
+    if (i.skipTab) return "opened-via-link";
+    let ref = null;
+    try {
+      ref = i.referrer ? new URL(i.referrer).hostname.toLowerCase() : null;
+    } catch {
+      ref = null;
+    }
+    if (ref) {
+      if (i.trackerHost && ref === i.trackerHost.toLowerCase()) return "from-tracker";
+      if (siteForHost(ref)) return "from-group-site";
+      if (PORTAL_DOMAINS.some((d) => hostIs(ref, d))) return "from-portal";
+    }
+    try {
+      const u = new URL(i.url);
+      for (const k of u.searchParams.keys()) if (CLICK_PARAMS.includes(k.toLowerCase())) return "click-params";
+    } catch {
+    }
+    return null;
+  }
+  function parseForHost(body) {
+    const b = body && typeof body === "object" ? body : {};
+    const portal = typeof b.best?.portal === "string" ? b.best.portal.trim() : "";
+    const rate = typeof b.best?.rate === "string" ? b.best.rate.trim() : typeof b.best?.rate === "number" ? String(b.best.rate) : "";
+    if (!portal || !rate) return null;
+    return { merchant: typeof b.merchant === "string" ? b.merchant : "", portal: portal.slice(0, 60), rate: rate.slice(0, 30) };
+  }
+  async function lookupForHost(host, d) {
+    const key = siteKey(host);
+    const now = d.now();
+    let cache = {};
+    try {
+      cache = await d.readCache();
+    } catch {
+    }
+    const hit = cache[key];
+    if (hit && now - hit.at < hit.ttl) return hit.value;
+    let value = null;
+    let ttl = CACHE_TTL_MS;
+    try {
+      const r = await d.fetchForHost(key);
+      if (r.status === 200) value = parseForHost(r.body);
+      else if (r.status !== 404) ttl = ERROR_TTL_MS;
+    } catch {
+      ttl = ERROR_TTL_MS;
+    }
+    const next = {};
+    for (const [k, e] of Object.entries(cache)) if (now - e.at < e.ttl) next[k] = e;
+    next[key] = { at: now, ttl, value };
+    const keys = Object.keys(next);
+    if (keys.length > MAX_ENTRIES) for (const k of keys.sort((a, b) => next[a].at - next[b].at).slice(0, keys.length - MAX_ENTRIES)) delete next[k];
+    try {
+      await d.writeCache(next);
+    } catch {
+    }
+    return value;
+  }
+  function isSnoozed(s, host, now) {
+    return (s[siteKey(host)] ?? 0) > now;
+  }
+  function snoozeHost(s, host, now) {
+    const out = {};
+    for (const [k, until] of Object.entries(s)) if (until > now) out[k] = until;
+    out[siteKey(host)] = now + SNOOZE_MS;
+    return out;
+  }
+  async function decideNudge(req, d) {
+    const no = { show: false };
+    try {
+      if (req.tabId == null || !req.pageUrl) return no;
+      let host;
+      try {
+        const u = new URL(req.pageUrl);
+        if (u.protocol !== "https:") return no;
+        host = u.hostname.toLowerCase();
+      } catch {
+        return no;
+      }
+      if (!retailerForHost(host)) return no;
+      if (!await d.enabled()) return no;
+      const reason = suppressReason({ url: req.pageUrl, referrer: req.referrer, trackerHost: await d.trackerHost(), skipTab: await d.isSkipTab(req.tabId) });
+      if (reason) {
+        await d.markSkipTab(req.tabId);
+        return no;
+      }
+      if (isSnoozed(await d.readSnoozes(), host, d.now())) return no;
+      const found = await lookupForHost(host, d);
+      return found ? { show: true, host: siteKey(host), portal: found.portal, rate: found.rate } : no;
+    } catch {
+      return no;
+    }
+  }
+  function nudgeGoUrl(trackerBase2, pageUrl2) {
+    return `${trackerBase2.trim().replace(/\/+$/, "")}/go?url=${encodeURIComponent(pageUrl2)}&src=ext`;
+  }
+
+  // src/lib/portalNudgeScripts.ts
+  var SCRIPT_ID = "portal-nudge";
+  async function isNudgeEnabled() {
+    const got = await chrome.storage.sync.get(PORTAL_NUDGE_KEY).catch(() => ({}));
+    return got[PORTAL_NUDGE_KEY] === true;
+  }
+  async function syncPortalNudgeScript() {
+    try {
+      await chrome.scripting.unregisterContentScripts({ ids: [SCRIPT_ID] });
+    } catch {
+    }
+    if (!await isNudgeEnabled()) return;
+    const origins = originsForRetailers();
+    if (!await chrome.permissions.contains({ origins }).catch(() => false)) return;
+    await chrome.scripting.registerContentScripts([{
+      id: SCRIPT_ID,
+      matches: origins,
+      js: ["content/portal-nudge.js"],
+      runAt: "document_idle"
+    }]).catch(() => {
+    });
+  }
+
+  // src/background/portalNudge.ts
+  var session = () => chrome.storage.session ?? chrome.storage.local;
+  function upgrade(trackerUrl) {
+    const stripped = trackerUrl.replace(/\/$/, "");
+    if (/^http:\/\/(localhost|\d)/i.test(stripped)) return stripped;
+    return stripped.replace(/^http:\/\//i, "https://");
+  }
+  async function trackerBase() {
+    const { trackerUrl, apiKey, extensionSecret, userId } = await getSettings();
+    if (!trackerUrl) return null;
+    const headers = {};
+    if (apiKey) headers["X-API-Key"] = apiKey;
+    if (extensionSecret) headers["X-Extension-Secret"] = extensionSecret;
+    if (userId) headers["X-Extension-User-Id"] = userId;
+    return { base: upgrade(trackerUrl), headers };
+  }
+  function initPortalNudge() {
+    const readSkip = async () => {
+      const got = await session().get(NUDGE_SKIP_TABS_KEY).catch(() => ({}));
+      const v = got[NUDGE_SKIP_TABS_KEY];
+      return Array.isArray(v) ? v.filter((n) => typeof n === "number") : [];
+    };
+    const markSkipTab = async (tabId) => {
+      const ids = await readSkip();
+      if (ids.includes(tabId)) return;
+      await session().set({ [NUDGE_SKIP_TABS_KEY]: [...ids, tabId].slice(-200) });
+    };
+    const deps2 = {
+      now: () => Date.now(),
+      enabled: isNudgeEnabled,
+      trackerHost: async () => {
+        const t = await trackerBase();
+        try {
+          return t ? new URL(t.base).hostname : void 0;
+        } catch {
+          return void 0;
+        }
+      },
+      isSkipTab: async (id) => (await readSkip()).includes(id),
+      markSkipTab,
+      readSnoozes: async () => (await chrome.storage.local.get(NUDGE_SNOOZE_KEY))[NUDGE_SNOOZE_KEY] ?? {},
+      readCache: async () => (await chrome.storage.local.get(NUDGE_CACHE_KEY))[NUDGE_CACHE_KEY] ?? {},
+      writeCache: (c) => chrome.storage.local.set({ [NUDGE_CACHE_KEY]: c }),
+      fetchForHost: async (host) => {
+        const t = await trackerBase();
+        if (!t) throw new Error("no tracker");
+        const res = await fetch(`${t.base}/api/portal-rates/for-host?host=${encodeURIComponent(host)}`, { headers: t.headers });
+        let body = null;
+        if (res.ok) {
+          try {
+            body = await res.json();
+          } catch {
+            body = null;
+          }
+        }
+        return { status: res.status, body };
+      }
+    };
+    const pageOf = (sender) => {
+      const url = sender.tab?.url;
+      try {
+        return url && retailerForHost(new URL(url).hostname) ? url : null;
+      } catch {
+        return null;
+      }
+    };
+    function handle(message, sender) {
+      const pageUrl2 = pageOf(sender);
+      if (!pageUrl2 || sender.tab?.id == null) return null;
+      const tabId = sender.tab.id;
+      if (message.type === "PORTAL_NUDGE_CHECK") {
+        return decideNudge({ tabId, pageUrl: pageUrl2, referrer: typeof message.referrer === "string" ? message.referrer.slice(0, 2e3) : "" }, deps2);
+      }
+      if (message.type === "PORTAL_NUDGE_SNOOZE") {
+        return (async () => {
+          const next = snoozeHost(await deps2.readSnoozes(), new URL(pageUrl2).hostname, deps2.now());
+          await chrome.storage.local.set({ [NUDGE_SNOOZE_KEY]: next });
+          return { ok: true };
+        })();
+      }
+      return (async () => {
+        const t = await trackerBase();
+        if (!t || !await deps2.enabled()) return { ok: false };
+        const tab = await chrome.tabs.create({ url: nudgeGoUrl(t.base, pageUrl2), active: true, openerTabId: tabId, index: (sender.tab?.index ?? 0) + 1 });
+        if (tab?.id != null) await markSkipTab(tab.id).catch(() => {
+        });
+        return { ok: true };
+      })();
+    }
+    return { handle, markSkipTab };
   }
 
   // src/lib/egiftCommand.ts
@@ -6599,6 +6979,7 @@ product products print pdf qr media store stores package packages delivery deliv
   var CBM_DOMAIN = "cashbackmonitor.com";
   function cbmStoreUrl(merchant, S3) {
     const slug = merchant.toLowerCase().replace(/\s+/g, "-").replace(S3.regex("slugDrop", "g"), "");
+    if (!slug.replace(/-/g, "")) return "";
     return S3.url("store", CBM_DOMAIN, { slug, vendor: encodeURIComponent(merchant) });
   }
 
@@ -6675,21 +7056,6 @@ product products print pdf qr media store stores package packages delivery deliv
 
   // src/background/index.ts
   init_storage();
-
-  // src/lib/groupLinks.ts
-  var GROUP_SITES = [
-    { key: "bfmr", label: "BFMR", domain: "bfmr.com" },
-    { key: "bg", label: "BuyingGroup", domain: "buyinggroup.com" },
-    { key: "bigsky", label: "Big Sky Buyers", domain: "bigskybuyers.com" },
-    { key: "cok", label: "Cash Out Kings", domain: "thecashoutkings.com", note: "Only redirects your clicks; reads and sends nothing from the page." }
-  ];
-  var GROUP_LINKS_KEY = "groupLinkSites";
-  function isGroupEnabled(s, key) {
-    return s?.[key] === true;
-  }
-  function originsForGroup(site) {
-    return [`https://*.${site.domain}/*`, `https://${site.domain}/*`];
-  }
 
   // src/lib/groupLinkScripts.ts
   var idFor = (s) => `group-links-${s.key}`;
@@ -6769,6 +7135,8 @@ product products print pdf qr media store stores package packages delivery deliv
     reregisterTrackerScript();
     syncGroupLinkScripts().catch(() => {
     });
+    syncPortalNudgeScript().catch(() => {
+    });
   });
   chrome.runtime.onStartup.addListener(() => {
     setToolbarIcon();
@@ -6779,6 +7147,8 @@ product products print pdf qr media store stores package packages delivery deliv
     pollAndExecuteCommands().catch(console.error);
     reregisterTrackerScript();
     syncGroupLinkScripts().catch(() => {
+    });
+    syncPortalNudgeScript().catch(() => {
     });
   });
   chrome.alarms.onAlarm.addListener((alarm) => {
@@ -6915,11 +7285,21 @@ product products print pdf qr media store stores package packages delivery deliv
       try {
         const u = new URL(String(message.url));
         if (sender.tab && (u.protocol === "https:" || u.protocol === "http:")) {
-          chrome.tabs.create({ url: u.toString(), active: !message.background, openerTabId: sender.tab.id, index: sender.tab.index + 1 });
+          chrome.tabs.create({ url: u.toString(), active: !message.background, openerTabId: sender.tab.id, index: sender.tab.index + 1 }).then((t) => {
+            if (t?.id != null) nudge.markSkipTab(t.id).catch(() => {
+            });
+          }).catch(() => {
+          });
         }
       } catch {
       }
       return;
+    }
+    if (message.type === "PORTAL_NUDGE_CHECK" || message.type === "PORTAL_NUDGE_OPEN" || message.type === "PORTAL_NUDGE_SNOOZE") {
+      const reply = nudge.handle(message, sender);
+      if (!reply) return;
+      reply.then(sendResponse).catch(() => sendResponse({ show: false }));
+      return true;
     }
     if (message.type === "PING") {
       sendResponse({ ok: true });
@@ -7161,11 +7541,7 @@ product products print pdf qr media store stores package packages delivery deliv
             ok = false;
           }
         }
-        const resolve = pendingCbmScrapes.get(merchant);
-        if (resolve) {
-          pendingCbmScrapes.delete(merchant);
-          resolve(ok, rateCount);
-        }
+        cbm.done(merchant, ok, rateCount);
         if (tabId) chrome.tabs.remove(tabId).catch(() => {
         });
       })();
@@ -7468,7 +7844,27 @@ product products print pdf qr media store stores package packages delivery deliv
         } else if (cmd.type === "SYNC_WALMART") result = await runSyncCommand("Walmart");
         else if (cmd.type === "SYNC_BIGSKY") result = await runSyncCommand("BigSkyBuyers");
         else if (cmd.type === "SCRAPE_CBM") result = await runScrapeCbm(base, headers, cmd.payload);
-        else {
+        else if (cmd.type === "REFRESH_PORTAL_RATES") {
+          const merchants = parseRefreshPayload(cmd.payload);
+          if (!merchants) {
+            await patchCommand(base, cmd.id, "failed", headers, { error: "bad payload" });
+            continue;
+          }
+          if (refreshRunning) {
+            await patchCommand(base, cmd.id, "failed", headers, { error: "a portal-rate refresh is already running" });
+            continue;
+          }
+          refreshRunning = true;
+          let report;
+          try {
+            report = await runRefreshPortalRates(merchants);
+          } finally {
+            refreshRunning = false;
+          }
+          const status = report.refreshed > 0 || report.failed === 0 ? "done" : "failed";
+          await patchCommand(base, cmd.id, status, headers, status === "failed" ? { ...report, error: "no store page could be read" } : report);
+          continue;
+        } else {
           await patchCommand(base, cmd.id, "failed", headers, { error: `unknown command ${String(cmd.type).slice(0, 40)}: reload or update the extension` });
           continue;
         }
@@ -7512,8 +7908,20 @@ product products print pdf qr media store stores package packages delivery deliv
       triggerSyncInBackground(platform).then(() => resolve({ ok: true })).catch(reject);
     });
   }
-  var pendingCbmScrapes = /* @__PURE__ */ new Map();
-  async function runScrapeCbm(trackerBase, headers, rawPayload) {
+  var cbm = createCbmScraper();
+  var nudge = initPortalNudge();
+  var refreshRunning = false;
+  var sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function runRefreshPortalRates(merchants) {
+    await initScrapeConfig();
+    const S3 = getScrape("cashbackmonitor");
+    return refreshPortalRates(merchants, {
+      storeUrl: (m) => cbmStoreUrl(m, S3),
+      scrape: (m, url) => cbm.scrape(m, url, S3.timeoutsMs.scrapeMs),
+      sleep: sleepMs
+    });
+  }
+  async function runScrapeCbm(trackerBase2, headers, rawPayload) {
     let merchants = [];
     if (rawPayload) {
       try {
@@ -7522,46 +7930,21 @@ product products print pdf qr media store stores package packages delivery deliv
       }
     }
     if (!merchants.length) {
-      const res = await fetch(`${trackerBase}/api/bfmr/vendors`, { headers });
+      const res = await fetch(`${trackerBase2}/api/bfmr/vendors`, { headers });
       if (res.ok) merchants = await res.json();
     }
     if (!merchants.length) return { skipped: true, reason: "no merchants" };
     const results = [];
     await initScrapeConfig();
-    const cbm = getScrape("cashbackmonitor");
+    const S3 = getScrape("cashbackmonitor");
     for (const merchant of merchants) {
-      const url = cbmStoreUrl(merchant, cbm);
+      const url = cbmStoreUrl(merchant, S3);
       if (!url) {
         results.push({ merchant, ok: false, rateCount: 0 });
         continue;
       }
-      const result = await new Promise((resolve) => {
-        let openedTabId;
-        let settled = false;
-        const settle = (val) => {
-          if (settled) return;
-          settled = true;
-          resolve(val);
-        };
-        const timeoutId = setTimeout(() => {
-          pendingCbmScrapes.delete(merchant);
-          if (openedTabId) chrome.tabs.remove(openedTabId).catch(() => {
-          });
-          settle({ ok: false, rateCount: 0 });
-        }, cbm.timeoutsMs.scrapeMs);
-        pendingCbmScrapes.set(merchant, (ok, rateCount) => {
-          clearTimeout(timeoutId);
-          settle({ ok, rateCount });
-        });
-        openPageWindow(url).then((page) => {
-          if (page.tabId) openedTabId = page.tabId;
-        }).catch(() => {
-          clearTimeout(timeoutId);
-          pendingCbmScrapes.delete(merchant);
-          settle({ ok: false, rateCount: 0 });
-        });
-      });
-      results.push({ merchant, ...result });
+      const r = await cbm.scrape(merchant, url, S3.timeoutsMs.scrapeMs);
+      results.push({ merchant, ok: r.ok, rateCount: r.rateCount });
     }
     return { merchants: results };
   }
