@@ -203,6 +203,17 @@ product products print pdf qr media store stores package packages delivery deliv
     if (list2.length > MAX_RUN_IDS) list2.shift();
   };
   async function markRunPage(page) {
+    try {
+      const rec = (await store().get(RUN_PAGES_KEY))?.[RUN_PAGES_KEY];
+      const fold = (mem, saved) => {
+        if (!Array.isArray(saved)) return;
+        const merged = [...saved.filter((n) => typeof n === "number"), ...mem].filter((n, i, a) => a.indexOf(n) === i);
+        mem.splice(0, mem.length, ...merged.slice(-MAX_RUN_IDS));
+      };
+      fold(runTabs, rec?.tabs);
+      fold(runWindows, rec?.windows);
+    } catch {
+    }
     remember(runTabs, page.tabId);
     remember(runWindows, page.windowId);
     try {
@@ -1971,9 +1982,9 @@ product products print pdf qr media store stores package packages delivery deliv
     let clean = pageUrl2;
     try {
       const u = new URL(pageUrl2);
-      clean = u.origin + u.pathname;
+      clean = u.origin;
     } catch {
-      clean = pageUrl2.split(/[?#]/)[0];
+      clean = "";
     }
     return `${trackerBase2.trim().replace(/\/+$/, "")}/go?url=${encodeURIComponent(clean)}&src=ext`;
   }
@@ -5949,6 +5960,7 @@ product products print pdf qr media store stores package packages delivery deliv
     const onTab = (t) => {
       if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) {
         opened.add(t.id);
+        void markRunPage({ tabId: t.id });
         void record();
       }
     };

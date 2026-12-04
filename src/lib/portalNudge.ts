@@ -199,8 +199,8 @@ export async function decideNudge(
 
 /** The tracker's portal page for the page the person is on. */
 export function nudgeGoUrl(trackerBase: string, pageUrl: string): string {
-  // Only the page's address: its query string and hash (search terms, tokens, order ids) never go to the tracker.
+  // Only the site (scheme + host): the path, query string and hash (search terms, tokens, order ids) never go to the tracker.
   let clean = pageUrl;
-  try { const u = new URL(pageUrl); clean = u.origin + u.pathname; } catch { clean = pageUrl.split(/[?#]/)[0]; }
+  try { const u = new URL(pageUrl); clean = u.origin; } catch { clean = ''; }
   return `${trackerBase.trim().replace(/\/+$/, '')}/go?url=${encodeURIComponent(clean)}&src=ext`;
 }

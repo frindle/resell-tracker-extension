@@ -56,6 +56,18 @@ test('a child tab a page opens is recorded, so the orphan sweep closes it too', 
   await d.closeAll();
 });
 
+test('a child tab a page opens is marked as a run page, so the portal banner skips it', async () => {
+  const { log, tabs } = stub();
+  const { isRunPage } = await import('../src/background/pageWindow.ts');
+  const d = chromeDriver2('https://t.example.com', {}, fetch, ['shop.example.com']);
+  await d.open('https://shop.example.com/');
+  tabs[8].id = 88;
+  log.created!({ ...tabs[8], id: 88 });
+  await new Promise(r => setTimeout(r, 5));
+  assert.equal(await isRunPage(88, undefined), true);
+  await d.closeAll();
+});
+
 test('showTab brings up an adopted tab and a portal tab in a minimized window', async () => {
   const { log, tabs } = stub();
   const d = chromeDriver('https://t.example.com', {}, ['shop.example.com']);

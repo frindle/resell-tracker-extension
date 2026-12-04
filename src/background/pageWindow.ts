@@ -21,6 +21,17 @@ const remember = (list: number[], id: number | undefined) => {
 
 /** Marks a tab (and its window) as one a run opened or adopted. Never throws. */
 export async function markRunPage(page: OpenPage): Promise<void> {
+  // A restarted worker starts with empty lists: fold in what is stored first so older run pages keep their mark.
+  try {
+    const rec = (await store().get(RUN_PAGES_KEY))?.[RUN_PAGES_KEY] as { tabs?: unknown; windows?: unknown } | undefined;
+    const fold = (mem: number[], saved: unknown) => {
+      if (!Array.isArray(saved)) return;
+      const merged = [...saved.filter((n): n is number => typeof n === 'number'), ...mem].filter((n, i, a) => a.indexOf(n) === i);
+      mem.splice(0, mem.length, ...merged.slice(-MAX_RUN_IDS));
+    };
+    fold(runTabs, rec?.tabs);
+    fold(runWindows, rec?.windows);
+  } catch { /* best-effort */ }
   remember(runTabs, page.tabId);
   remember(runWindows, page.windowId);
   try { await store().set({ [RUN_PAGES_KEY]: { tabs: runTabs, windows: runWindows } }); } catch { /* best-effort */ }

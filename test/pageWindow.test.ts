@@ -84,3 +84,14 @@ test('a page with a window id but no tab id is closed by its window', async () =
   assert.deepEqual(log.removedWindows, [3]);
   assert.deepEqual(log.removedTabs, []);
 });
+
+test('a restarted worker keeps the older run pages when it marks a new one', async () => {
+  const log = stub();
+  const a = await import('../src/background/pageWindow.ts?first');
+  await a.markRunPage({ tabId: 111, windowId: 112 });
+  const b = await import('../src/background/pageWindow.ts?second'); // fresh module state: empty lists
+  await b.markRunPage({ tabId: 221 });
+  assert.deepEqual((log.store.runPageIds as any).tabs, [111, 221]);
+  assert.equal(await b.isRunPage(111, undefined), true);
+  assert.equal(await b.isRunPage(undefined, 112), true);
+});

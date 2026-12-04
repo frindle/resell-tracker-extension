@@ -206,15 +206,15 @@ test('a tracker that fails or has no rate never shows or throws', async () => {
 });
 
 test('the portal button goes to the tracker /go page for the current URL', () => {
-  assert.equal(nudgeGoUrl('http://192.0.2.10:3000/', PAGE), `http://192.0.2.10:3000/go?url=${encodeURIComponent(PAGE)}&src=ext`);
+  assert.equal(nudgeGoUrl('http://192.0.2.10:3000/', PAGE), `http://192.0.2.10:3000/go?url=${encodeURIComponent(new URL(PAGE).origin)}&src=ext`);
 });
 
-test('the portal button sends only the page address: no query string, no hash', () => {
+test('the portal button sends only the site: no path, no query string, no hash', () => {
   assert.equal(
-    nudgeGoUrl('http://192.0.2.10:3000', 'https://www.bestbuy.com/site/item/123.p?skuId=1&token=abc#reviews'),
-    `http://192.0.2.10:3000/go?url=${encodeURIComponent('https://www.bestbuy.com/site/item/123.p')}&src=ext`,
+    nudgeGoUrl('http://192.0.2.10:3000', 'https://www.bestbuy.com/orders/ABC-123456/item/123.p?skuId=1&token=abc#reviews'),
+    `http://192.0.2.10:3000/go?url=${encodeURIComponent('https://www.bestbuy.com')}&src=ext`,
   );
-  assert.equal(nudgeGoUrl('http://192.0.2.10:3000', 'not a url?x=1#y'), `http://192.0.2.10:3000/go?url=${encodeURIComponent('not a url')}&src=ext`);
+  assert.equal(nudgeGoUrl('http://192.0.2.10:3000', 'not a url?x=1#y'), `http://192.0.2.10:3000/go?url=&src=ext`);
 });
 
 test('seller, cloud, developer and similar subdomains are not retailers; shopping hosts still are', () => {
