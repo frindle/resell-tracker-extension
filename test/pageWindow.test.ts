@@ -64,3 +64,10 @@ test('open pages are recorded under a key, read back, and forgotten; stored junk
   assert.deepEqual(asPage({ tabId: '7', windowId: 3 }), { tabId: undefined, windowId: 3 });
   assert.deepEqual(asPage(null), { tabId: undefined, windowId: undefined });
 });
+
+test('a page with a window id but no tab id is closed by its window', async () => {
+  const log = stub();
+  await closePageWindow({ windowId: 3 });
+  assert.deepEqual(log.removedWindows, [3]);
+  assert.deepEqual(log.removedTabs, []);
+});

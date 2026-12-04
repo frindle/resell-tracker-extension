@@ -58,3 +58,12 @@ test('a capture in a minimized window shows it without focus, takes the photo, a
   assert.deepEqual(log.win, [{ id: 3, state: 'normal', focused: false }, { id: 3, state: 'minimized' }]);
   await cam.close();
 });
+
+test('bringToFront un-minimizes a minimized window even when the run recorded none (an adopted or portal tab)', async () => {
+  let log = stub('minimized');
+  await bringToFront(7);
+  assert.deepEqual(log.win, [{ id: 3, focused: true, state: 'normal' }]);
+  log = stub('maximized');
+  await bringToFront(7);
+  assert.deepEqual(log.win, [{ id: 3, focused: true }]);
+});

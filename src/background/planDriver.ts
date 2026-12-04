@@ -53,6 +53,10 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
     const res = await chrome.scripting.executeScript({ target: { tabId }, ...(world ? { world } : {}), func: func as never, args: args as never });
     return (res[0]?.result as T | undefined) ?? null;
   };
+  const isPortalTab = async (tab: number): Promise<boolean> => {
+    for (const w of watchers) if ((await w.portal().catch(() => [] as number[])).includes(tab)) return true;
+    return false;
+  };
   return {
     async open(url) {
       const page = await openPageWindow(url);
@@ -84,7 +88,8 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
       return r.ok;
     },
     async keepInTab(tab) { await run(tab, keepInTab, [], 'MAIN'); },
-    async showTab(tab) { if (opened.has(tab)) await bringToFront(tab, windows.get(tab)); },
+    // Own, adopted and portal tabs alike: bringToFront un-minimizes whichever window the tab sits in if it is minimized.
+    async showTab(tab) { if (opened.has(tab) || await isPortalTab(tab)) await bringToFront(tab, windows.get(tab)); },
     keepOpen(tab) { if (opened.has(tab)) kept.add(tab); },
     async closeAll() {
       clearInterval(keep);
