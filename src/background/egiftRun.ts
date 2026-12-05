@@ -18,6 +18,7 @@ import { clickNext, clickOpen, enterEmail, keepInTab, pageText, settings, type L
 import { cardCamera } from './egiftShot';
 import { realClickAt } from './realClick';
 import { bringToFront } from './tabFront';
+import { closePageWindow, openPageWindow, type OpenPage } from './pageWindow';
 
 const KEEPALIVE_MS = 20_000;
 
@@ -53,7 +54,7 @@ async function clickPage(tabId: number, func: (c: PageCfg, click?: boolean) => L
  * At a bot check the tab is brought forward and the wait holds (up to BOT_HOLD_MS) for a person to get
  * through it; a tab still at the check when the wait ends is added to `keep` and left open.
  */
-async function waitFor(tabId: number, cfg: Settings, ok: (s: PageState) => boolean, keep: Set<number>, waitMs = cfg.waitMs): Promise<{ hit: PageState | null; last: PageState | null }> {
+async function waitFor(tabId: number, cfg: Settings, ok: (s: PageState) => boolean, keep: Set<number>, ownWindowId?: number, waitMs = cfg.waitMs): Promise<{ hit: PageState | null; last: PageState | null }> {
   const hold = botHold(waitMs, Date.now(), BOT_HOLD_MS);
   let last: PageState | null = null;
   while (Date.now() < hold.deadline) {
@@ -63,7 +64,7 @@ async function waitFor(tabId: number, cfg: Settings, ok: (s: PageState) => boole
       if (!s) continue;
       last = s;
       if (ok(s)) return { hit: s, last };
-      if (hold.seen(!!s.botCheck, Date.now())) await bringToFront(tabId).catch(() => {});
+      if (hold.seen(!!s.botCheck, Date.now())) await bringToFront(tabId, ownWindowId).catch(() => {});
     } catch { /* still loading or navigating */ }
   }
   if (last?.botCheck) keep.add(tabId);
@@ -112,6 +113,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
   const keep = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, KEEPALIVE_MS);
   const cfg = settings();
   let tabId: number | undefined;
+  let page: OpenPage | undefined;
   let tabs: ReturnType<typeof watchNewTabs> | null = null;
   let cards = 0;
   let saved = 0;
@@ -131,13 +133,13 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
     if (!isAllowedEgiftLink(info.link)) return egiftReport(0, 0, 'link-rejected');
 
     step = 'tab';
-    const tab = await chrome.tabs.create({ url: info.link, active: false });
-    tabId = tab.id;
+    page = await openPageWindow(info.link);
+    tabId = page.tabId;
     if (tabId == null) return egiftReport(0, 0, 'error-tab');
 
     // The portal asks for the address used at Costco before it shows the order.
     step = 'page';
-    const first = await waitFor(tabId, cfg, s => s.hasEmail || s.hasOpen || s.alert || !!card(s), keepTabs);
+    const first = await waitFor(tabId, cfg, s => s.hasEmail || s.hasOpen || s.alert || !!card(s), keepTabs, page?.windowId);
     if (!first.hit) return egiftReport(0, 0, timedOut(first.last, 'page-timeout'));
     if (first.hit.hasEmail && !first.hit.hasOpen && !card(first.hit)) {
       step = 'email';
@@ -145,7 +147,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
       await sleep(cfg.stepDelayMs);
     }
     step = 'page';
-    const list = await waitFor(tabId, cfg, s => s.hasOpen || s.alert || !!card(s), keepTabs);
+    const list = await waitFor(tabId, cfg, s => s.hasOpen || s.alert || !!card(s), keepTabs, page?.windowId);
     if (!list.hit) return egiftReport(0, 0, timedOut(list.last, list.last?.hasEmail ? 'email-no-response' : 'page-timeout'));
     if (list.hit.alert && !list.hit.hasOpen && !card(list.hit)) return egiftReport(0, 0, 'email-rejected');
     // Brand and value come from the redemption page's per-card titles; the print page does not name them.
@@ -186,7 +188,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
     let lastCode = '';
     while (cards < MAX_CARDS) {
       step = 'page';
-      const got = await waitFor(cardTab, cfg, st => { const c = card(st); return !!c && c.code !== lastCode; }, keepTabs);
+      const got = await waitFor(cardTab, cfg, st => { const c = card(st); return !!c && c.code !== lastCode; }, keepTabs, page?.windowId);
       if (!got.hit) { failure = cards ? 'ended-early' : timedOut(got.last, 'page-timeout'); break; }
       const c = card(got.hit) as EgiftCard;
       if (cards === 0) total = c.total;
@@ -228,7 +230,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
       tabs.stop();
       for (const id of await tabs.portal().catch(() => [])) if (!keepTabs.has(id)) await chrome.tabs.remove(id).catch(() => {});
     }
-    if (tabId != null && !keepTabs.has(tabId)) await chrome.tabs.remove(tabId).catch(() => {});
+    if (page && tabId != null && !keepTabs.has(tabId)) await closePageWindow(page);
     running = false;
   }
 }

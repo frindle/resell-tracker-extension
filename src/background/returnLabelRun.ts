@@ -3,6 +3,7 @@
 // to the tracker. A page with a QR drop-off code and no printed label sends the QR image plus a PDF print of
 // the page (Chrome only; without the debugger the QR goes alone and the result says the PDF was skipped). The tab is always closed. Logs counts and roles only: never URLs, ids or tracking numbers.
 import { printPagePdf } from './pagePdf';
+import { closePageWindow, openPageWindow, type OpenPage } from './pageWindow';
 import {
   buildReturnLabelBody, checkPart, findReturnTracking, imageAllowed, pageFormat, parseReturnLabelAnswer, pickImages, toBase64, MAX_PART_BYTES,
   type ImageRole, type ImgRef, type Part, type ReturnLabelPlan,
@@ -42,9 +43,10 @@ export async function runReturnLabel(base: string, headers: Record<string, strin
   running = true;
   const keep = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, KEEPALIVE_MS);
   let tabId: number | undefined;
+  let page: OpenPage | undefined;
   try {
-    const tab = await chrome.tabs.create({ url: plan.labelUrl, active: false });
-    tabId = tab.id;
+    page = await openPageWindow(plan.labelUrl);
+    tabId = page.tabId;
     if (tabId == null) return { status: 'failed', error: 'tab failed to open' };
     // The images are read once the label image is on the page (or the wait runs out).
     let found: Partial<Record<ImageRole, string>> = {};
@@ -102,6 +104,6 @@ export async function runReturnLabel(base: string, headers: Record<string, strin
   } finally {
     clearInterval(keep);
     running = false;
-    if (tabId != null) await chrome.tabs.remove(tabId).catch(() => {});
+    if (page) await closePageWindow(page);
   }
 }

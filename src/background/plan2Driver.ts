@@ -33,7 +33,10 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
   const windows = new Map<number, number>();
   const record = () => rememberPages(PAGES_KEY, [...opened].map((tabId): OpenPage => ({ tabId, windowId: windows.get(tabId) })));
   // A tab a page opens itself (window.open, target=_blank) counts as ours: it is closed with the run and counted against the cap.
-  const onTab = (t: chrome.tabs.Tab) => { if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) opened.add(t.id); };
+  // It is recorded too, so the orphan sweep after a worker restart closes it along with the opener.
+  const onTab = (t: chrome.tabs.Tab) => {
+    if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) { opened.add(t.id); void record(); }
+  };
   try { chrome.tabs.onCreated?.addListener(onTab); } catch { /* not available */ }
   const net = fetch as unknown as FetchLike;
   const run = async <T>(tabId: number, func: (...a: never[]) => T, args: unknown[], allFrames = false): Promise<T[]> => {

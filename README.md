@@ -41,6 +41,11 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.0.1
+
+- **Fix: Costco sync failed with "No current window".** A browser left running with no window open (a Mac overnight) has nowhere to put a plain tab, so the Costco sync and order-detail runs failed the moment they started. They now open their page in a minimized, unfocused window of their own, like the carrier and plan runs, and close it when the run ends (a browser restart mid-run is swept on the next start, only for a costco.com page).
+- The same change for the other unattended runs that opened a plain tab: the eGift run, the return-label run, the older plan driver and the Cashback Monitor scrape. A bot-check page that needs a person is brought forward and restored from minimized.
+
 ### 2.0.0
 
 - **All site data comes from the tracker.** The scrape config (`/api/extension/scrape-config`, version 5) now holds every site address, selector, label, response key and pattern the scripts use: Costco's order-list query, GraphQL address and headers, date filter, sign-in, cancelled and e-mail-carrier patterns and the keys the page interceptor reads; Walmart's order and `__NEXT_DATA__` paths; Amazon's order addresses; and three new sites, `bigsky` (the tRPC procedures and fields), `cashbackmonitor` (the rate tables and store address) and `apiSpy` (which requests belong to which group site). A site change is a tracker config edit, not a release. What stays in the extension is the engine and the safety rules (see the 2.0.0 pull request for the list).

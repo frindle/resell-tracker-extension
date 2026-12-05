@@ -9,6 +9,7 @@ import { keepInTab } from '../lib/egiftPage';
 import { cardCamera } from './egiftShot';
 import { realClickAt } from './realClick';
 import { bringToFront } from './tabFront';
+import { closePageWindow, openPageWindow } from './pageWindow';
 
 const KEEPALIVE_MS = 20_000;
 
@@ -45,18 +46,24 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
   const keep = setInterval(() => { chrome.runtime.getPlatformInfo().catch(() => {}); }, KEEPALIVE_MS);
   const opened = new Set<number>();
   const kept = new Set<number>();
+  const windows = new Map<number, number>();
   const watchers: Watcher[] = [];
   const cameras = new Map<number, ReturnType<typeof cardCamera>>();
   const run = async <T>(tabId: number, func: (...a: never[]) => T, args: unknown[], world?: 'MAIN'): Promise<T | null> => {
     const res = await chrome.scripting.executeScript({ target: { tabId }, ...(world ? { world } : {}), func: func as never, args: args as never });
     return (res[0]?.result as T | undefined) ?? null;
   };
+  const isPortalTab = async (tab: number): Promise<boolean> => {
+    for (const w of watchers) if ((await w.portal().catch(() => [] as number[])).includes(tab)) return true;
+    return false;
+  };
   return {
     async open(url) {
-      const tab = await chrome.tabs.create({ url, active: false });
-      if (tab.id == null) throw new Error('no tab id');
-      opened.add(tab.id);
-      return tab.id;
+      const page = await openPageWindow(url);
+      if (page.tabId == null) { await closePageWindow(page); throw new Error('no tab id'); }
+      opened.add(page.tabId);
+      if (page.windowId != null) windows.set(page.tabId, page.windowId);
+      return page.tabId;
     },
     watch(opener) { const w = watchNewTabs(opener, hosts); watchers.push(w); return w; },
     adopt(tabId) { opened.add(tabId); },
@@ -81,7 +88,8 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
       return r.ok;
     },
     async keepInTab(tab) { await run(tab, keepInTab, [], 'MAIN'); },
-    async showTab(tab) { if (opened.has(tab)) await bringToFront(tab); },
+    // Own, adopted and portal tabs alike: bringToFront un-minimizes whichever window the tab sits in if it is minimized.
+    async showTab(tab) { if (opened.has(tab) || await isPortalTab(tab)) await bringToFront(tab, windows.get(tab)); },
     keepOpen(tab) { if (opened.has(tab)) kept.add(tab); },
     async closeAll() {
       clearInterval(keep);
@@ -91,8 +99,9 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
         for (const id of await w.portal().catch(() => [] as number[])) opened.add(id);
         w.stop();
       }
-      for (const id of opened) if (!kept.has(id)) await chrome.tabs.remove(id).catch(() => {});
+      for (const id of opened) if (!kept.has(id)) await closePageWindow({ tabId: id, windowId: windows.get(id) });
       opened.clear();
+      windows.clear();
     },
     sleep: ms => new Promise<void>(r => setTimeout(r, ms)),
     now: () => Date.now(),

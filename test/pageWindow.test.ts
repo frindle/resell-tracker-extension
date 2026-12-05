@@ -24,15 +24,15 @@ function stub(opts: { windowFails?: boolean; noWindows?: boolean } = {}) {
   return log;
 }
 
-test('a page opens minimized and unfocused in a window of its own, and closing removes the window', async () => {
+test('a page opens minimized and unfocused in a window of its own, and closing removes only its tab', async () => {
   const log = stub();
   const page = await openPageWindow('https://shop.example.com/a');
   assert.deepEqual(page, { windowId: 3, tabId: 7 });
   assert.deepEqual(log.windowOpts, [{ url: 'https://shop.example.com/a', state: 'minimized', focused: false }]);
   assert.deepEqual(log.tabOpts, []);
   await closePageWindow(page);
-  assert.deepEqual(log.removedWindows, [3]);
-  assert.deepEqual(log.removedTabs, []);
+  assert.deepEqual(log.removedWindows, [], 'the window is never closed as a whole; the browser closes it when empty');
+  assert.deepEqual(log.removedTabs, [7]);
 });
 
 test('a browser that refuses the window (or has none) gets a background tab, closed as a tab', async () => {
@@ -47,6 +47,13 @@ test('a browser that refuses the window (or has none) gets a background tab, clo
   }
 });
 
+test('a window created without its tab list still yields the tab id', async () => {
+  stub();
+  (globalThis as any).chrome.windows.create = async () => ({ id: 3 });
+  (globalThis as any).chrome.tabs.query = async (q: any) => (q.windowId === 3 ? [{ id: 11 }] : []);
+  assert.deepEqual(await openPageWindow('https://shop.example.com/a'), { windowId: 3, tabId: 11 });
+});
+
 test('open pages are recorded under a key, read back, and forgotten; stored junk is not trusted', async () => {
   const log = stub();
   await rememberPages('planRunPages', [{ tabId: 7, windowId: 3 }]);
@@ -56,4 +63,11 @@ test('open pages are recorded under a key, read back, and forgotten; stored junk
   assert.deepEqual(log.store, {});
   assert.deepEqual(asPage({ tabId: '7', windowId: 3 }), { tabId: undefined, windowId: 3 });
   assert.deepEqual(asPage(null), { tabId: undefined, windowId: undefined });
+});
+
+test('a page with a window id but no tab id is closed by its window', async () => {
+  const log = stub();
+  await closePageWindow({ windowId: 3 });
+  assert.deepEqual(log.removedWindows, [3]);
+  assert.deepEqual(log.removedTabs, []);
 });
