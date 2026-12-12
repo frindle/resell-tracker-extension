@@ -1,7 +1,7 @@
 // The shared minimized-window helpers (src/background/pageWindow.ts) on a stubbed chrome. Every value is made up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { asPage, closePageWindow, forgetPages, openPageWindow, recalledPages, rememberPages } from '../src/background/pageWindow.ts';
+import { asPage, closePageWindow, forgetPages, openPageWindow, openVisibleTab, recalledPages, rememberPages } from '../src/background/pageWindow.ts';
 
 function stub(opts: { windowFails?: boolean; noWindows?: boolean } = {}) {
   const log = { windowOpts: [] as any[], tabOpts: [] as any[], removedWindows: [] as number[], removedTabs: [] as number[], store: {} as Record<string, unknown> };
@@ -70,4 +70,15 @@ test('a page with a window id but no tab id is closed by its window', async () =
   await closePageWindow({ windowId: 3 });
   assert.deepEqual(log.removedWindows, [3]);
   assert.deepEqual(log.removedTabs, []);
+});
+
+test('a clicked sync opens an active tab; with no window open it gets a focused window of its own', async () => {
+  let log = stub();
+  assert.deepEqual(await openVisibleTab('https://shop.example.com/a'), { tabId: 9 });
+  assert.deepEqual(log.tabOpts, [{ url: 'https://shop.example.com/a', active: true }]);
+  assert.deepEqual(log.windowOpts, []);
+  log = stub();
+  (globalThis as any).chrome.tabs.create = async () => { throw new Error('No current window'); };
+  assert.deepEqual(await openVisibleTab('https://shop.example.com/a'), { windowId: 3, tabId: 7 });
+  assert.deepEqual(log.windowOpts, [{ url: 'https://shop.example.com/a', focused: true }]);
 });

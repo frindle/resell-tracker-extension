@@ -41,6 +41,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.0.2
+
+- **Fix: Sync Amazon failed with "No current window".** A sync clicked in the tracker while the browser had no window open now opens its page in a new window instead of failing at once.
+
 ### 2.0.1
 
 - **Fix: Costco sync failed with "No current window".** A browser left running with no window open (a Mac overnight) has nowhere to put a plain tab, so the Costco sync and order-detail runs failed the moment they started. They now open their page in a minimized, unfocused window of their own, like the carrier and plan runs, and close it when the run ends (a browser restart mid-run is swept on the next start, only for a costco.com page).

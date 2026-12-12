@@ -10,6 +10,7 @@ import type { Visit } from '../lib/syncRun';
 import { createPokeJudge, shouldForce, shouldForceAny, isStaleOutcome, POKE_FIRST_MS, POKE_EVERY_MS } from '../lib/capturePoke';
 
 import { getScrape } from '../lib/scrapeConfig';
+import { openVisibleTab } from './pageWindow';
 
 const waitMs = () => getScrape('amazon').timeoutsMs.runWaitMs;
 const pending = new Map<number, (o: PageOutcome, pageId?: string) => void>();
@@ -139,7 +140,9 @@ const deps: RunDeps = {
         tab = await chrome.tabs.create({ url, active: false });
       }
     } else {
-      tab = await chrome.tabs.create({ url, active: true });
+      const page = await openVisibleTab(url);
+      runWindowId = page.windowId ?? null;        // set on every open: a window from an earlier run is never reused
+      tab = page.tabId != null ? { id: page.tabId } as chrome.tabs.Tab : undefined;
     }
     if (!tab?.id) throw new Error('could not open a tab');
     runTabId = tab.id;
