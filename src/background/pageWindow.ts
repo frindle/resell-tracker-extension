@@ -15,16 +15,25 @@ const store = () => chrome.storage.session ?? chrome.storage.local;
 export async function openPageWindow(url: string): Promise<OpenPage> {
   try {
     const win = await chrome.windows.create({ url, state: 'minimized', focused: false });
-    if (win?.id != null) return { windowId: win.id, tabId: win.tabs?.[0]?.id };
+    if (win?.id != null) {
+      let tabId = win.tabs?.[0]?.id;
+      if (tabId == null) tabId = (await chrome.tabs.query({ windowId: win.id }).catch(() => []))[0]?.id;
+      return { windowId: win.id, tabId };
+    }
   } catch { /* a background tab below */ }
   const tab = await chrome.tabs.create({ url, active: false });
   return { tabId: tab?.id };
 }
 
-/** Closes the page's window, or its tab when it has none. */
+/**
+ * Closes the run's own tab, never the window as a whole: the browser closes the window itself once its last
+ * tab is gone. A tab the run meant to leave open (a card at a bot check), or one the person opened in the
+ * same window since (a Dock click un-minimizes it), stays.
+ */
 export async function closePageWindow(page: OpenPage): Promise<void> {
-  if (page.windowId != null) await chrome.windows.remove(page.windowId).catch(() => {});
-  else if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {});
+  if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {});
+  // No tab id (the window opened but its tab could not be read): close the window by id, or it leaks.
+  else if (page.windowId != null) await chrome.windows?.remove(page.windowId).catch(() => {});
 }
 
 /** Records what is open under `key` (best-effort). */

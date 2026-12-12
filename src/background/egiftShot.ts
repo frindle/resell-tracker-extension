@@ -3,7 +3,7 @@
 // screen). The photo shows the code, so it is a secret like the code: it goes only to the tracker,
 // never into a log or the run's result. A photo that cannot be taken is skipped; the card is still saved.
 
-import { cardRect } from '../lib/egiftPage';
+import { cardRect } from '../lib/egiftPage.ts';
 
 const SHOT_TIMEOUT_MS = 12_000;
 /** The tracker keeps images up to 4 MB (lib/egiftScrape.ts); base64 is 4/3 of that. */
@@ -61,12 +61,18 @@ export function cardCamera(tabId: number) {
   async function forward<T>(fn: () => Promise<T>): Promise<T> {
     const tab = await chrome.tabs.get(tabId);
     const [prev] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+    // A minimized window paints no frames whatever tab is active: it is shown without taking focus, and
+    // minimized again afterwards.
+    const win = await chrome.windows.get(tab.windowId).catch(() => null);
+    const wasMinimized = win?.state === 'minimized';
+    if (wasMinimized) await chrome.windows.update(tab.windowId, { state: 'normal', focused: false }).catch(() => {});
     await chrome.tabs.update(tabId, { active: true });
     try {
       await sleep(400);
       return await fn();
     } finally {
       if (prev?.id != null && prev.id !== tabId) await chrome.tabs.update(prev.id, { active: true }).catch(() => {});
+      if (wasMinimized) await chrome.windows.update(tab.windowId, { state: 'minimized' }).catch(() => {});
     }
   }
 
