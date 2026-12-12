@@ -1191,6 +1191,60 @@ product products print pdf qr media store stores package packages delivery deliv
     return typeof pageId === "string" && !!pageId && pageId === stalePageId;
   }
 
+  // src/background/pageWindow.ts
+  var store = () => chrome.storage.session ?? chrome.storage.local;
+  async function openPageWindow(url) {
+    try {
+      const win = await chrome.windows.create({ url, state: "minimized", focused: false });
+      if (win?.id != null) {
+        let tabId = win.tabs?.[0]?.id;
+        if (tabId == null) tabId = (await chrome.tabs.query({ windowId: win.id }).catch(() => []))[0]?.id;
+        return { windowId: win.id, tabId };
+      }
+    } catch {
+    }
+    const tab = await chrome.tabs.create({ url, active: false });
+    return { tabId: tab?.id };
+  }
+  async function openVisibleTab(url) {
+    try {
+      const tab = await chrome.tabs.create({ url, active: true });
+      return { tabId: tab?.id };
+    } catch {
+      const win = await chrome.windows.create({ url, focused: true });
+      return { windowId: win?.id, tabId: win?.tabs?.[0]?.id };
+    }
+  }
+  async function closePageWindow(page) {
+    if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {
+    });
+    else if (page.windowId != null) await chrome.windows?.remove(page.windowId).catch(() => {
+    });
+  }
+  async function rememberPages(key, value) {
+    try {
+      await store().set({ [key]: value });
+    } catch {
+    }
+  }
+  async function forgetPages(key) {
+    try {
+      await store().remove(key);
+    } catch {
+    }
+  }
+  async function recalledPages(key) {
+    try {
+      return (await store().get(key))?.[key];
+    } catch {
+      return void 0;
+    }
+  }
+  function asPage(v) {
+    const r = v && typeof v === "object" ? v : {};
+    return { windowId: typeof r.windowId === "number" ? r.windowId : void 0, tabId: typeof r.tabId === "number" ? r.tabId : void 0 };
+  }
+
   // src/background/amazonRun.ts
   var waitMs = () => getScrape("amazon").timeoutsMs.runWaitMs;
   var pending = /* @__PURE__ */ new Map();
@@ -1203,16 +1257,16 @@ product products print pdf qr media store stores package packages delivery deliv
   var seenPageId = null;
   var RUN_TAB_KEY = "amazonRunTab";
   var KEEPALIVE_MS = 2e4;
-  var store = () => chrome.storage.session ?? chrome.storage.local;
+  var store2 = () => chrome.storage.session ?? chrome.storage.local;
   async function rememberRunTab(tabId, windowId) {
     try {
-      await store().set({ [RUN_TAB_KEY]: { tabId, windowId } });
+      await store2().set({ [RUN_TAB_KEY]: { tabId, windowId } });
     } catch {
     }
   }
   async function forgetRunTab() {
     try {
-      await store().remove(RUN_TAB_KEY);
+      await store2().remove(RUN_TAB_KEY);
     } catch {
     }
   }
@@ -1231,7 +1285,7 @@ product products print pdf qr media store stores package packages delivery deliv
   async function closeOrphanRunTab() {
     if (runner.isRunning()) return;
     try {
-      const got = await store().get(RUN_TAB_KEY);
+      const got = await store2().get(RUN_TAB_KEY);
       const rec = got[RUN_TAB_KEY];
       if (!rec) return;
       await forgetRunTab();
@@ -1314,7 +1368,9 @@ product products print pdf qr media store stores package packages delivery deliv
           tab = await chrome.tabs.create({ url, active: false });
         }
       } else {
-        tab = await chrome.tabs.create({ url, active: true });
+        const page = await openVisibleTab(url);
+        runWindowId = page.windowId ?? null;
+        tab = page.tabId != null ? { id: page.tabId } : void 0;
       }
       if (!tab?.id) throw new Error("could not open a tab");
       runTabId = tab.id;
@@ -1401,51 +1457,6 @@ product products print pdf qr media store stores package packages delivery deliv
   }
   function amazonRunActive() {
     return runner.isRunning();
-  }
-
-  // src/background/pageWindow.ts
-  var store2 = () => chrome.storage.session ?? chrome.storage.local;
-  async function openPageWindow(url) {
-    try {
-      const win = await chrome.windows.create({ url, state: "minimized", focused: false });
-      if (win?.id != null) {
-        let tabId = win.tabs?.[0]?.id;
-        if (tabId == null) tabId = (await chrome.tabs.query({ windowId: win.id }).catch(() => []))[0]?.id;
-        return { windowId: win.id, tabId };
-      }
-    } catch {
-    }
-    const tab = await chrome.tabs.create({ url, active: false });
-    return { tabId: tab?.id };
-  }
-  async function closePageWindow(page) {
-    if (page.tabId != null) await chrome.tabs.remove(page.tabId).catch(() => {
-    });
-    else if (page.windowId != null) await chrome.windows?.remove(page.windowId).catch(() => {
-    });
-  }
-  async function rememberPages(key, value) {
-    try {
-      await store2().set({ [key]: value });
-    } catch {
-    }
-  }
-  async function forgetPages(key) {
-    try {
-      await store2().remove(key);
-    } catch {
-    }
-  }
-  async function recalledPages(key) {
-    try {
-      return (await store2().get(key))?.[key];
-    } catch {
-      return void 0;
-    }
-  }
-  function asPage(v) {
-    const r = v && typeof v === "object" ? v : {};
-    return { windowId: typeof r.windowId === "number" ? r.windowId : void 0, tabId: typeof r.tabId === "number" ? r.tabId : void 0 };
   }
 
   // src/background/carrierRun.ts
