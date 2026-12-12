@@ -26,6 +26,20 @@ export async function openPageWindow(url: string): Promise<OpenPage> {
 }
 
 /**
+ * Opens a page the person asked to see (a clicked sync) in an active tab. With every window closed, tabs.create
+ * fails with "No current window"; the page then gets a new focused window, whose id comes back so the run closes it.
+ */
+export async function openVisibleTab(url: string): Promise<OpenPage> {
+  try {
+    const tab = await chrome.tabs.create({ url, active: true });
+    return { tabId: tab?.id };
+  } catch {
+    const win = await chrome.windows.create({ url, focused: true });
+    return { windowId: win?.id, tabId: win?.tabs?.[0]?.id };
+  }
+}
+
+/**
  * Closes the run's own tab, never the window as a whole: the browser closes the window itself once its last
  * tab is gone. A tab the run meant to leave open (a card at a bot check), or one the person opened in the
  * same window since (a Dock click un-minimizes it), stays.
