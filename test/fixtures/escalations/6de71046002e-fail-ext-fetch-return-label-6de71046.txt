@@ -1,0 +1,6 @@
+Format: lower-cased, punctuation removed (the real text has both). <w> any word, <n> any token with a digit, <money>, <date>, <url>, <email>; "+" means one or more. A page diagnostic keeps words the page showed that are plain words; ids and names are <id> or <w>.
+Component: ext-fetch-return-label
+What failed: command-failed (text), class logic
+Expected result: The return label page is read, the label image is found and its parts are saved to the tracker.
+
+The return label page is read, the label image is found and its parts are saved to the tracker.
