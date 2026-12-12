@@ -4,7 +4,7 @@
 // the page (Chrome only; without the debugger the QR goes alone and the result says the PDF was skipped). The tab is always closed. Logs counts and roles only: never URLs, ids or tracking numbers.
 import { printPagePdf } from './pagePdf';
 import {
-  buildReturnLabelBody, checkPart, findReturnTracking, imageAllowed, pageFormat, parseReturnLabelAnswer, pickImages, toBase64, MAX_PART_BYTES,
+  buildReturnLabelBody, checkPart, findReturnTracking, imageAllowed, pageFormat, parseReturnLabelAnswer, pickImages, roleForAlt, toBase64, MAX_PART_BYTES,
   type ImageRole, type ImgRef, type Part, type ReturnLabelPlan,
 } from '../lib/returnLabel';
 
@@ -56,6 +56,11 @@ export async function runReturnLabel(base: string, headers: Record<string, strin
         const r = (await chrome.scripting.executeScript({ target: { tabId }, func: readPage }))[0]?.result;
         if (!r) continue;
         found = pickImages(r.imgs);
+        // The label may be served from a host outside ROLE_HOST; still read it off the page.
+        if (!found.label) {
+          const off = r.imgs.find(i => roleForAlt(String(i?.alt ?? '')) === 'label' && i.src);
+          if (off) found.label = String(off.src);
+        }
         text = r.text;
         if (pageFormat(found) !== 'none') break;
       } catch { /* still loading or navigating */ }
