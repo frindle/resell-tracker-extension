@@ -1,0 +1,6 @@
+Format: lower-cased, punctuation removed (the real text has both). <w> any word, <n> any token with a digit, <money>, <date>, <url>, <email>; "+" means one or more. A page diagnostic keeps words the page showed that are plain words; ids and names are <id> or <w>.
+Component: ext-track-carrier
+What failed: command-failed (text), class selector
+Expected result: The carrier tracking page is opened and its visible text is read and sent to the tracker.
+
+The carrier tracking page is opened and its visible text is read and sent to the tracker.
