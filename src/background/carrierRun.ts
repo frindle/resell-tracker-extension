@@ -69,7 +69,7 @@ export function parseCarrierPayload(raw: string | null, userId: string | undefin
 
 // Runs inside the tracking page.
 function readPage(max: number): { text: string } {
-  return { text: (document.body?.innerText ?? '').slice(0, max) };
+  return { text: (document.body?.textContent ?? '').slice(0, max) };
 }
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
