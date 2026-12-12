@@ -3,7 +3,7 @@
 // patterns as arguments, and returns only flags and values to the background. Selectors and regexes are
 // data: a bad one is skipped, never run as code. The hard-deny rules live here too: a password or
 // payment-card input is never filled or read, and an element whose full accessible name matches the deny regex
-// (or is empty) is never clicked. Every function takes the plan's hosts and does nothing in a frame or page whose
+// (or is empty) is never clicked. Every function but p2FindImage takes the plan's hosts and does nothing in a frame or page whose
 // hostname is not one of them (a plan runs with allFrames, and a page can redirect or embed another site).
 import type { ClickSpec2, ImageSpec, PageCond, ReadSpec2 } from './plan2.ts';
 
@@ -242,7 +242,6 @@ export function p2Read(spec: Pick<ReadSpec2, 'fields' | 'list' | 'url'>, hosts: 
 
 /** Finds an image by selector, alt text or alt regex. A data: image comes back as base64; any other as its absolute URL. */
 export function p2FindImage(spec: ImageSpec, hosts: readonly string[]): { url: string } | { b64: string } | null {
-  if (!hosts.includes((location.hostname ?? '').toLowerCase())) return null;
   const rx = (src: string | undefined) => { try { return src ? new RegExp(src, 'i') : null; } catch { return null; } };
   let imgs: HTMLImageElement[] = [];
   try { imgs = spec.selector ? Array.from(document.querySelectorAll(spec.selector)) as HTMLImageElement[] : Array.from(document.querySelectorAll('img')) as HTMLImageElement[]; } catch { imgs = []; }
