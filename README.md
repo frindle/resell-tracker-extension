@@ -1,6 +1,6 @@
 # Resell Tracker Sync Extension
 
-Browser extension (Chrome, Firefox, Safari) that automatically syncs Amazon and Walmart orders to your self-hosted [Resell Tracker](https://github.com/frindle/resell-tracker) instance whenever you visit your orders pages.
+Browser extension (Chrome and Brave) that automatically syncs Amazon and Walmart orders to your self-hosted [Resell Tracker](https://github.com/frindle/resell-tracker) instance whenever you visit your orders pages.
 
 ## Features
 
@@ -25,19 +25,9 @@ npm run build
 2. Enable Developer Mode
 3. Click "Load unpacked" → select the `dist/` folder
 
-**Firefox**
-1. Go to `about:debugging#/runtime/this-firefox`
-2. Click "Load Temporary Add-on" → select `dist/manifest.json`
-
-**Safari**
-```bash
-xcrun safari-web-extension-converter dist/ --project-location ./safari --app-name "Resell Tracker Sync"
-```
-Then open the Xcode project, build, and enable in Safari → Settings → Extensions.
-
 ### 3. Configure
 
-Click the extension icon → Settings, then enter your tracker URL (e.g. `http://10.0.12.39:3000`) and test the connection.
+Click the extension icon → Settings, enter your tracker URL (e.g. `http://10.0.12.39:3000`) and click Connect. If the tracker does not accept this browser yet, a tracker tab opens: sign in if asked and click Approve. The extension then receives the tracker's shared secret and the approving user by itself.
 
 ## Development
 
@@ -50,6 +40,191 @@ npm run watch   # rebuilds on file changes
 The `/api/import` endpoint needs to accept a `trackingNumbers` array on each order. This is tracked in the main repo's TODO.
 
 ## Changelog
+
+### 2.0.2
+
+- **Fix: Sync Amazon failed with "No current window".** A sync clicked in the tracker while the browser had no window open now opens its page in a new window instead of failing at once.
+
+### 2.0.1
+
+- **Fix: Costco sync failed with "No current window".** A browser left running with no window open (a Mac overnight) has nowhere to put a plain tab, so the Costco sync and order-detail runs failed the moment they started. They now open their page in a minimized, unfocused window of their own, like the carrier and plan runs, and close it when the run ends (a browser restart mid-run is swept on the next start, only for a costco.com page).
+- The same change for the other unattended runs that opened a plain tab: the eGift run, the return-label run, the older plan driver and the Cashback Monitor scrape. A bot-check page that needs a person is brought forward and restored from minimized.
+
+### 2.0.0
+
+- **All site data comes from the tracker.** The scrape config (`/api/extension/scrape-config`, version 5) now holds every site address, selector, label, response key and pattern the scripts use: Costco's order-list query, GraphQL address and headers, date filter, sign-in, cancelled and e-mail-carrier patterns and the keys the page interceptor reads; Walmart's order and `__NEXT_DATA__` paths; Amazon's order addresses; and three new sites, `bigsky` (the tRPC procedures and fields), `cashbackmonitor` (the rate tables and store address) and `apiSpy` (which requests belong to which group site). A site change is a tracker config edit, not a release. What stays in the extension is the engine and the safety rules (see the 2.0.0 pull request for the list).
+- **Addresses from the config are checked.** A config address must be `https://` on the site's own domain, also after the order number or other value is filled in; anything else falls back to the built-in default. A config cannot point the extension at another site.
+- **Costco's page interceptor gets the config too.** It runs in the page (no extension storage there), so a small bridge script hands it the tracker's values; until they arrive it uses the built-in ones.
+- New config helpers for scripts: `url()` (checked address templates), `list()` (`|`-separated labels) and dotted paths into page data. Costco's request headers are a template list, sent in order.
+- Removed unused Costco sign-in token code (nothing called it).
+- **Plan hosts and endpoints come from the signed plan file.** The bundled host allowlist and endpoint tables are gone: a plan's `hosts` and the endpoint names its `post` steps use are plan data, covered by the signature, for both plan formats. A new merchant host or a new tracker endpoint is a tracker pull request, signed automatically when it merges (see `docs/step-plans.md`, "Signed on merge"), not a release.
+- **What stays in the extension is the safety code.** A bundled host denylist no plan can lift (GitHub and the extension stores, account and sign-in hosts, email, password managers, payment providers, card issuers, brokers, and any host with a label such as `login`, `mail`, `pay`, or one containing `bank`); the tracker's own host and site are refused when a plan runs; a `post` can only reach `/api/extension/<name>`, one segment, and never the control endpoints (`pair`, `commands`, `plans`, `scrape-config`); the click and fill deny rules and the caps are unchanged.
+- Interpreter version 4. A plan that posts to an endpoint other than `result` or `egift` must say `minInterpreter: 4`, so an older extension reports "too old" for that plan and keeps running the rest.
+- Needs the tracker with scrape config version 5; with an older tracker the built-in defaults are used, which are the same values as before.
+
+### 1.9.0
+
+- **Track Carrier can run as a signed plan, so site fixes stop needing releases.** Interpreter 3 adds what the FedEx / UPS lookup needs and lets any plan use it: a `pause` step (a random delay between `minMs` and `maxMs`), `optional: true` on `wait` (a timeout moves on instead of failing, so a plan can branch with `if`), and a `title` condition (a regex on the tab title, for consent and bot walls). The words, wait times and page checks now live in the tracker's `config/plans.json`; a wording change on a carrier page is a plan edit. The built-in `TRACK_CARRIER` command still works for a tracker that has not moved to the plan.
+- **Every plan opens its pages in a minimized window (`pageWindow`).** What 1.8.1 did for Track Carrier now covers every plan: each page opens in its own minimized, unfocused window (a background tab if the window cannot be made), so a browser with no window open no longer fails with "No current window". The windows are closed with the run, and closed on worker start if the browser cut a run short.
+- The plan fetch now also sends `caps` (the capabilities this extension has), next to `interp` and `steps`, so the tracker can pick the plan or the older command per extension.
+
+### 1.8.1
+
+- **Track Carrier works with no browser window open.** A browser left running with every window closed (a Mac overnight) failed every FedEx and UPS page at once: a plain background tab has nowhere to go, so opening it threw "No current window". Each page now opens in its own minimized, unfocused window (a background tab if the window cannot be made), which is closed when the page is read or on any failure, and closed on worker start if the browser cut a run short.
+- **Error reasons keep their message.** A failure now reads e.g. `fedex error Error: No current window` instead of `fedex error Error`. URLs, query strings, the tracking number and other long numbers are taken out.
+- **FedEx delivered pages are recognised.** FedEx's result page for a delivered package keeps its "Delivered" label hidden, so its visible text had no status word and the run waited 40 seconds and gave up. "Signed for by", "How was your delivery" and "Obtain proof of delivery" now also count as a result shown, whatever words the tracker sends. Needs the tracker that reads that page's delivery date.
+- **No-result pages end the wait.** FedEx's "We can't find that tracking number" (also shown when it refuses a lookup) and "Duplicate results found" pages fail at once with that reason and are not posted.
+- **No more false bot flags.** Words a normal page carries in its footer or banner (`cookie`, `consent`, `privacy choices`, every FedEx page ends with "Your Privacy Choices") only count in the tab title, not the page text.
+- A run where some pages failed and others were read now sends the failed page's diagnostic too.
+
+### 1.8.0
+
+- **Generic signed plans.** A new merchant, flow or page format is now a signed edit to the tracker's `config/plans.json`, not an extension release. A format-2 plan declares its own `hosts`, typed `inputs` (url on the plan's hosts with an optional path regex, id, text, number) and steps: `open`, `navigate`, `wait`, `click`, `fill`, `select`, `key`, `scroll`, `read` (fields, attributes, lists, the current url), `image`, `pdf`, `fetch`, `download`, `set`, `if`/`else`, `each`, `break`, `stop`, `post` and `fail`. The existing eGift plan format keeps working.
+- **`RUN_PLAN` command** with `{plan, inputs}`, and a plan file can map an existing command type to a plan (`FETCH_RETURN_LABEL` now runs the `amazonReturnLabel` plan, with the built-in runner as the fallback when the plan cannot run). A plan posts its result to `/api/extension/plan-result`.
+- **Permissions.** `host_permissions` is now `https://*/*` so plans can name hosts without a release; adds the `downloads` permission. Hard rules no plan can override: never fill password or payment-card fields, never click place order / buy / pay / checkout / transfer / withdraw / send money / delete / cancel order / sign out, never read cookies or storage. A plan may add deny words, never remove any. Plan runs still stop at the plan's hosts and the tracker is never a target.
+- **Capability negotiation.** The plan fetch sends the interpreter version and step list; a plan that needs more is marked unavailable (the command fails "extension too old for plan X", or the built-in runner takes over) instead of the whole file being rejected. Failure reports carry plan, version, step id and type, code and detail.
+- **Chrome and Brave only.** The Firefox build and `dist-firefox/` are removed.
+
+### 1.7.0
+
+- **Return labels in the QR drop-off format.** Some Amazon returns no longer have a printed label: the page shows a QR code to scan at a store (for example Whole Foods), and `FETCH_RETURN_LABEL` failed with "label image not found". It now recognises the QR image (alt "QR Code Label", only from `trans-qrcode-images-na.s3.amazonaws.com`, PNG/JPEG/GIF, 5 MB max), prints the return page to PDF through the debugger (Chrome only, 15 MB max) and posts both as parts `qr` and `page`. Without the debugger (Firefox, or the attach fails) the QR is sent alone and the result says the page PDF was skipped. Pages with a printed label work as before; a page with neither still fails as "label image not found". Adds the QR host to `host_permissions`. Needs the tracker that accepts the `qr` and `page` parts.
+
+### 1.6.2
+
+- **Real clicks.** The clicks the extension makes to drive a page — Walmart's "next page" while scraping orders, and "Access eGift" / "Next" / the step-plan clicks in the eGift and plan runners — are now genuine browser input events sent through the debugger (trusted, carrying a user gesture) instead of scripted `.click()` calls. A trusted click is not blocked when it has to open a new tab (the reason the eGift run needed a keep-in-tab fallback) and is not rejected by a page that ignores scripted clicks. Each click still falls back to the old scripted click when the trusted one is unavailable (Firefox, which has no debugger, or any failure), so behavior never regresses below before. No new permissions: the `debugger` permission was already present for the eGift card photos.
+
+### 1.6.1
+
+- **eGift bot check: the run waits for you.** When the Costco eGift portal shows its bot check, the run brings its tab to the front and waits up to 10 minutes for a person to get through it, then carries on (both the built-in and the plan runner). The run never answers the check itself. If nobody gets through it in time, the run fails as `bot-check` as before, but that tab is left open instead of closed.
+- **First eGift card photo no longer cut off.** The first capture after the debugger attaches could come back with the card cut off at its code and the top of the page repeated under it (always the first card of an order). That first capture is now thrown away and the card taken again. A Retry adds the photo to a card saved without one.
+
+### 1.6.0
+
+- **`FETCH_RETURN_LABEL` command.** When the tracker queues it (Amazon "Return request confirmed" email), the extension opens the return label page in a background tab, reads the return label, authorization slip and hazmat images by alt text (only from `www.amazon.com` and two Amazon S3 hosts, GIF/PNG/JPEG, 5 MB max each), and posts them to `/api/extension/return-label`. Logs roles and counts only. Adds the two S3 hosts to `host_permissions`.
+
+### 1.5.2
+
+- **Track Carrier says why it failed.** A failed run now reports a short reason per page (carrier, timed out with the tab title and whether it looks like a bot or consent page, tab closed or failed to load, tracker answered with status N, or the error type) in `lastNote` and the command error, e.g. `no page could be read (3/3): fedex timed out, title 'Access Denied'`. Never page text or tracking numbers.
+
+### 1.5.1
+
+- **Step plans come from the tracker.** The extension fetches step plans from your tracker's `/api/extension/plans` and runs one only when its signature checks out against the public key built into the extension. A plan file that is unsigned, fails the check or is older than the one in use is ignored, and the last good plan (or the bundled one) keeps running. Scraper step changes now ship with a tracker update instead of a new extension release.
+- **Buying-group links go through the portal page.** Clicking an outbound retailer link on BFMR, BuyingGroup or Big Sky opens your tracker's `/go` page (portal rates, scrubbed link) instead of the group's tagged link; middle-click and ctrl/cmd-click open a background tab. Off by default: switch each site on in Settings, which asks for that site's permission (no new required permission). Cash Out Kings is a separate toggle and only redirects clicks, reading nothing from the page. With no tracker paired, a locally cleaned link opens instead (tracking params stripped, redirector destinations unwrapped, no network).
+
+### 1.5.0
+
+- **Step plans (phase 1).** A bundled `costcoEgift` plan (data: steps, selectors, labels) and an interpreter that runs it, with a validator, a host allowlist, a click denylist and caps on steps, loops, time and tabs. Opt in per command with `runner: "plan"` in the `SCRAPE_EGIFT` payload; the built-in runner stays the default and the fallback. `dryRun: true` (plan runner only) skips typing, saving and photos and reports the step trace. The report says `runner: "plan v1"` and carries a trace of step ids and timings, never values. See `docs/step-plans.md`.
+
+### 1.4.4
+
+- **Pairing replaces pasting the secret.** Connect checks whether the tracker accepts the saved secret; if not, it opens the tracker's approval page (`/extension/pair`). Approve it there, signed in, and the extension receives the tracker's `EXTENSION_SHARED_SECRET` and the approving user, once. The page waits up to about 10 minutes; if you close Settings first, the background finishes the pairing on its next one-minute poll. The secret is no longer generated or shown in Settings. Needs a tracker with the pairing endpoints.
+
+### 1.4.3
+
+- **eGift card photos.** Each card is photographed on the print page and saved to the order with its code (the photo is linked to that card). The photo is taken through Chrome's debugger, so the run's tab stays in the background; Chrome shows its "started debugging this browser" bar while the cards are read. New permission: `debugger`. A rerun adds a photo to a card saved without one.
+- **Brand and value from the card titles.** The redemption page names each card ("Brand $25"); the run now sends that brand and value with the card, so cards are no longer all held for review. A card whose title cannot be read is still saved and held for review.
+- **Result counts:** `images` (photos sent), `named` (cards sent with brand and value), `mismatched` (title value differs from an amount on the print page).
+
+### 1.4.2
+
+- **eGift reads follow the mapped Costco portal.** The email goes into the portal's own field (`#p2`, a text box, which 1.4.1 did not recognise, so every run timed out on the first page) and "View Digital Code" is clicked. The cards are read on the print page Access eGift opens in a new tab; when the browser blocks that tab (a script's click has no user gesture), the run clicks again and keeps the page in its own tab. The code comes from the "Code:" cell and the position from the pager counter; Next is the pager's button. Every tab the run opened is closed, and no other tab is touched.
+- **Selectors come from the tracker.** Every selector, label, regex and timeout the eGift run uses is now in the tracker's scrape config (site `costcoEgift`, config v2), so a page change ships as a tracker deploy.
+- **New failure codes:** `bot-check` (the portal's bot check was showing when the run timed out) and `email-no-response` (the address was entered but the page did not move on). The result also says how the card page opened (`opened`: new-tab, same-tab or kept-in-tab).
+
+### 1.4.1
+
+- **A failed eGift read says where it failed.** A run that used to end with a bare `error` now reports `info-http-<status>` when the tracker refuses the order details, or `error-<step>` (tab, page, email, open, next), plus the kind of browser error when it is known (error-page, permission, tab-gone, navigated, network). These are fixed codes: the browser's error text, which can include the delivery link, is never sent.
+- **Unknown commands fail visibly.** A command type this build does not know (the tracker is newer than the extension) is now marked failed with "reload or update the extension", instead of done with no result.
+
+### 1.3.9
+
+- **Costco eGift cards are read automatically.** The tracker's SCRAPE_EGIFT command opens the order's delivery link (www.memberedelivery.com only) in a background tab, enters the delivery email, reads each card and saves it to the tracker. The tab is always closed; the result is counts only (never card numbers, PINs, the email or the link).
+
+### 1.3.8
+
+- **Costco sync runs in this browser.** The tracker queues a Costco sync (the order list, and details for single orders) and the extension runs it in a background tab on costco.com, using the page's own requests. The tab is always closed afterwards and nothing steals focus.
+- You must be signed in to costco.com in this browser. When Costco asks for a sign-in the run says so and the tracker slows its automatic syncs to once a day until a run works again. A page that is only slow is reported as slow, not as signed out, and an account with no orders counts as a normal run.
+- One Costco run at a time; a run the browser cut short (worker stopped or browser restarted) has its tab closed and is reported as failed at the next start.
+
+### 1.3.7
+
+- **Amazon pages in a minimized window are read again.** A hidden page's timers are slowed by the browser, so the page could report itself after the run had already given up on it (every email-triggered visit timed out at 30 seconds). During a run the background worker now asks the page directly every couple of seconds. After 12 seconds a loaded page is read even if it is still changing, and after 22 seconds a page that never finished loading is read as a last resort. Nothing extra is requested from Amazon.
+- A page's result carries the page's own id, so a result that arrives after the run moved on is never taken for the next page (which could have opened one order's tracking links under another).
+- A page the worker did not receive (it was restarting) is sent again, up to twice.
+- A visit command that could not start, or that stopped at a block page, tells the tracker so the orders keep their try; the pages a run really opened are reported for the daily budget.
+- A run that opened pages and read none ends as failed, with the reason (still loading, not an order page and which path, or sent but not confirmed), instead of a quiet "done". The tracker puts those orders back in line.
+- Pages that were not read are counted in the summary; a run with nothing to do says "nothing needed a visit".
+- Order pages with a trailing `/ref=...` segment, and `/gp/css/order-details`, are recognised.
+
+### 1.3.6
+
+- Email-triggered Amazon visits (`VISIT_AMAZON`), and Sync works the same list.
+
+### 1.3.5
+
+- Close the Amazon sync tab when a run is cut short.
+
+### 1.3.1
+
+- Fix "Grant access" not working in Brave: the grant now requests only the missing origins as explicit http/https patterns, decides success with `permissions.contains` instead of the request result, calls `permissions.request` before any await (also on the options Connect button), re-checks when the popup regains focus, offers "Grant in a tab" as a fallback, and shows Brave Site access instructions when denied.
+
+### 1.3.0
+- **Amazon tracking lookups in a minimized window.** When the tracker's
+  sidecar can't read an Amazon order's tracking (Amazon blocked it or it is
+  signed out), the tracker queues a `TRACK_AMAZON` command for this browser.
+  The extension opens that order's detail page and up to 3 Track package
+  pages in one minimized window, closes it when done, and the tracker saves
+  a tracking number on orders that have none (even in compare mode). Penn's
+  call, 2026-11-15.
+- It still never gets past a sign-in, CAPTCHA or block page: the run stops,
+  the minimized window stays open for you, and the tracker sends one Pushover
+  note. Orders for another tracker user are refused.
+- Waits (leaves the command queued) while another Amazon run is going.
+
+### 1.2.0
+- **Amazon is now passive-only.** The extension reads the Amazon order pages
+  you open yourself (Your Orders, order details, package tracking), sends a
+  cleaned copy to your tracker's `/api/extension/amazon-page`, and the tracker
+  parses and compares it. The extension never fetches, opens, navigates to or
+  clicks anything on Amazon. Sign-in, CAPTCHA and block pages are ignored.
+- Removed the automated Amazon sync (list/detail/tracking fetches, the
+  SYNC_AMAZON and SYNC_AMAZON_ORDER commands, and the Amazon branch of the
+  options-page backfill). Walmart, Costco and BigSky are unchanged.
+- Identical pages are not resent within 10 minutes. Failed sends are queued
+  (max 20 pages, persisted) and retried on the existing one-minute tracker poll.
+- **Sync now** (popup button, or the tracker's Sync Amazon button via the
+  command queue): opens ONE visible tab on Your Orders, walks the order-list
+  pages back about 14 days (or to orders the tracker already has complete),
+  then visits detail/tracking pages only for orders the tracker says need
+  them, a few seconds apart, max 40 pages. Every page goes through the same
+  passive capture path. Only a click starts it; no timers or alarms. If a page
+  is a sign-in, CAPTCHA or block page the run stops and leaves the tab open.
+- Toolbar badge shows pages sent today (amber with a count when pages are
+  queued); the popup shows the last result.
+
+### 1.1.78
+- **Amazon card auto-assign still missed some orders after 1.1.77.** The
+  rewards-rate regex only matched "Earns X% back[, extra Y%]" phrasing,
+  but Amazon's payment box also uses "Get X% back, and additional
+  reward on selected items..." on some orders (same physical card,
+  different generic-promo copy — confirmed live against a real order).
+  Broadened to match either verb.
+
+### 1.1.77
+- **Amazon card auto-assign never fired for orders where the same physical
+  card has multiple saved bonus-rate tiers** (e.g. one Amazon Store Card at
+  5%/6%/7% for base/Amazon Day/stacked promos) — the server correctly
+  refuses to guess among same-last4 duplicates, but the extension never
+  scraped the payment box's own "Earns X% back[, extra Y%]" text needed to
+  disambiguate. Also scoped `paymentLast4` extraction to the actual
+  payment-method box(es) instead of the whole page, matching a fix already
+  shipped server-side in the sidecar — other "ending in ####" text
+  elsewhere on the order page (gift card balance, promo upsells) could
+  otherwise win the old whole-page regex search.
+
+### 1.1.76
+- **Fix: Amazon sync re-scraped the full 60-day window on every routine sync.** `startSync()` always used `min(lastSyncDate, 60 days ago)` as the scan floor, so once `lastSyncDate` was more recent than 60 days ago (the normal case after the first sync), the 60-day floor won every time instead of `lastSyncDate` — re-walking the whole window each sync. Now: no `lastSyncDate` (first sync) falls back to the 60-day floor; a `lastSyncDate` older than 60 days keeps scanning back to it for full catch-up; otherwise scans from `lastSyncDate` minus a 1-day overlap buffer.
+- `noRushBonusPercent` was being extracted from the Amazon order page but dropped before it reached the returned order object — card sync never saw it. Now included.
 
 ### 1.1.75
 - **BigSky: sync now confirms tracking submissions, not just requests them.** New `fetchNotCheckedInTracking()` calls `tracking.getNotCheckedInTracking` (real field shape confirmed via the spy panel: `tracking`/`trackingCreated`/`trackingId`/`carrier` — note `tracking`, not `trackingNumber`, unlike every other BigSky endpoint) and passes the list through `PUSH_BIGSKY_ORDERS` to `/api/bigsky/sync-orders`, which now flips `trackingSubmittedToBg` true for any matching order once BigSky itself confirms receipt — previously that flag was only ever set locally at submit time, with no verification it actually landed.
@@ -302,3 +477,8 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ### 1.0.0
 - Initial release
+
+### Loading the Amazon passive-capture build (1.2.0)
+
+- Brave / Chrome: `brave://extensions` (or `chrome://extensions`), turn on Developer mode, Load unpacked, pick `dist/`.
+- Firefox: `about:debugging` > This Firefox > Load Temporary Add-on, pick `dist-firefox/manifest.json`. Firefox treats host access as opt-in: open the popup and press "Grant access" if it shows.

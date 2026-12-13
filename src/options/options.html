@@ -39,10 +39,7 @@
       <span>Tracker URL</span>
       <input type="url" id="trackerUrl" placeholder="http://[CONTAINERIP]:[PORT]" />
     </label>
-    <label>
-      <span>Extension Secret <small style="color:#9ca3af;font-weight:normal">(auto-generated — paste into <code>EXTENSION_SHARED_SECRET</code> in the tracker .env)</small></span>
-      <input type="text" id="extensionSecret" readonly style="font-family:ui-monospace,monospace;font-size:0.8125rem;background:#1f2937;color:#e5e7eb" />
-    </label>
+    <p class="status" id="pairStatus">Connect pairs this browser with the tracker: approve it in the tab that opens, signed in. No secret to copy.</p>
     <div class="row">
       <button class="btn-primary" id="connect">Connect</button>
       <span class="status" id="userStatus"></span>
@@ -60,6 +57,15 @@
         <button class="btn-primary" id="saveUser">Save User</button>
         <span id="userSaved" class="saved" style="display:none">Saved!</span>
       </div>
+    </div>
+
+    <hr class="divider" />
+
+    <!-- Buying-group links -->
+    <div>
+      <p style="font-size:0.8125rem;color:#9ca3af;margin:0 0 12px">Buying-group deal links — clicking a retailer link on these sites opens your tracker's portal page first (or a cleaned link if no tracker is paired). Each site asks for its own permission when switched on.</p>
+      <div id="groupLinks"></div>
+      <span class="status" id="groupLinksStatus"></span>
     </div>
 
     <hr class="divider" />
@@ -98,6 +104,7 @@
       </div>
     </div>
   </div>
+  <div id="scrapeConfigLabel" style="margin-top:12px;font-size:0.7rem;color:#4b5563;"></div>
   <script src="options.js"></script>
 </body>
 </html>

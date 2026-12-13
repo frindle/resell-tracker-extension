@@ -1,8 +1,93 @@
-import { getSettings, saveSettings } from '../lib/storage';
+import { getSettings, saveSettings, savePaired } from '../lib/storage';
 import { fetchUsers } from '../lib/api';
+import { grantTrackerAccess, ensureTrackerScriptRegistered } from '../lib/tracker-script';
 import type { TrackerUser } from '../lib/types';
+import { describeScrapeStatus, getScrape, initScrapeConfig, readPath, SCRAPE_STATUS_KEY } from '../lib/scrapeConfig';
+import { firstGroup as walmartFirstGroup, groupItemName, nextDataOrder } from '../lib/walmartData';
+import { describePlanStatus, PLAN_STATUS_KEY } from '../lib/planRemote';
+import { approvalUrl, beginPairing, checkSecret, localPairingStore, PAIRING_POLL_MS, stepPairing, trackerBase } from '../lib/pairing';
+import { GROUP_LINKS_KEY, GROUP_SITES, originsForGroup, type GroupLinkSettings } from '../lib/groupLinks';
+import { syncGroupLinkScripts } from '../lib/groupLinkScripts';
+import { extensionBrowser } from '../lib/browserTarget';
+
+async function showScrapeConfig() {
+  const el = document.getElementById('scrapeConfigLabel');
+  if (!el) return;
+  const got = await chrome.storage.local.get([SCRAPE_STATUS_KEY, PLAN_STATUS_KEY]).catch(() => ({} as Record<string, unknown>));
+  el.textContent = describeScrapeStatus(got[SCRAPE_STATUS_KEY] as Parameters<typeof describeScrapeStatus>[0])
+    + ' · ' + describePlanStatus(got[PLAN_STATUS_KEY] as Parameters<typeof describePlanStatus>[0]);
+}
+showScrapeConfig();
 
 let users: TrackerUser[] = [];
+const http = (url: string, init?: RequestInit) => fetch(url, init);
+
+function setPairStatus(text: string, kind: '' | 'ok' | 'fail' = '') {
+  const el = document.getElementById('pairStatus')!;
+  el.textContent = text;
+  el.className = `status${kind ? ' ' + kind : ''}`;
+}
+
+async function showUsers(trackerUrl: string) {
+  await loadUsers(trackerUrl);
+  const { userId } = await getSettings();
+  if (userId) (document.getElementById('userSelect') as HTMLSelectElement).value = userId;
+}
+
+// Polls the claim while this page is open; the background poll alarm does the same when it is not.
+let pairTimer: ReturnType<typeof setInterval> | undefined;
+function watchPairing(trackerUrl: string) {
+  clearInterval(pairTimer);
+  let busy = false;
+  const stop = () => { clearInterval(pairTimer); pairTimer = undefined; };
+  pairTimer = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const r = await stepPairing(localPairingStore(), savePaired, http, Date.now());
+      if (r.state === 'pending') return;
+      if (r.state === 'error') { setPairStatus(`${r.message} Still trying…`, 'fail'); return; }
+      stop();
+      if (r.state === 'paired') {
+        setPairStatus(`Paired as ${r.userName || 'your tracker user'}.`, 'ok');
+        await showUsers(trackerUrl);
+      } else if (r.state === 'expired') {
+        setPairStatus('Pairing timed out. Click Connect to try again.', 'fail');
+      } else {
+        // 'none' or 'unknown': the background may have finished it first.
+        await showPairState(trackerUrl, 'Pairing ended without approval. Click Connect to try again.');
+      }
+    } finally {
+      busy = false;
+    }
+  }, PAIRING_POLL_MS);
+}
+
+/** Shows whether the tracker accepts the saved secret, and returns the check. */
+async function showPairState(trackerUrl: string, notPaired = 'Not paired. Click Connect to pair this browser.'): Promise<'ok' | 'rejected' | 'unreachable'> {
+  const s = await getSettings();
+  const check = await checkSecret(trackerUrl, s.userId, s.extensionSecret, http);
+  if (check === 'ok') {
+    setPairStatus(s.userName ? `Paired as ${s.userName}.` : 'Paired.', 'ok');
+    await showUsers(trackerUrl);
+    return check;
+  }
+  setPairStatus(check === 'rejected' ? notPaired : 'Could not reach the tracker.', 'fail');
+  return check;
+}
+
+async function startPairing(trackerUrl: string) {
+  setPairStatus('Starting pairing…');
+  try {
+    const p = await beginPairing(trackerUrl, extensionBrowser(chrome.runtime.getURL('')), http, Date.now());
+    await localPairingStore().set(p);
+    await chrome.tabs.create({ url: approvalUrl(p.trackerUrl, p.code) });
+    setPairStatus('Approve this browser in the tracker tab that just opened (sign in if asked). Waiting…');
+    watchPairing(p.trackerUrl);
+  } catch (err) {
+    setPairStatus(err instanceof Error ? err.message : String(err), 'fail');
+  }
+}
 
 async function loadUsers(trackerUrl: string) {
   const select = document.getElementById('userSelect') as HTMLSelectElement;
@@ -23,38 +108,77 @@ async function loadUsers(trackerUrl: string) {
   }
 }
 
+async function initGroupLinks() {
+  const box = document.getElementById('groupLinks')!;
+  const status = document.getElementById('groupLinksStatus')!;
+  const got = await chrome.storage.sync.get(GROUP_LINKS_KEY).catch(() => ({} as Record<string, unknown>));
+  const current = (got[GROUP_LINKS_KEY] ?? {}) as GroupLinkSettings;
+  for (const site of GROUP_SITES) {
+    const label = document.createElement('label');
+    label.style.cssText = 'display:flex;flex-direction:row;gap:8px;align-items:center;margin:4px 0';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = current[site.key] === true;
+    label.append(cb, document.createTextNode(` ${site.label}${site.note ? ' — ' + site.note : ''}`));
+    cb.addEventListener('change', () => {
+      const on = cb.checked;
+      // permissions.request must be the first call in the handler (Brave drops the gesture after an await).
+      const granting = on ? chrome.permissions.request({ origins: originsForGroup(site) }).catch(() => false) : Promise.resolve(true);
+      (async () => {
+        if (on && !(await granting)) {
+          cb.checked = false;
+          status.textContent = `${site.label}: permission not granted.`;
+          status.className = 'status fail';
+          return;
+        }
+        current[site.key] = on;
+        await chrome.storage.sync.set({ [GROUP_LINKS_KEY]: current });
+        await syncGroupLinkScripts();
+        status.textContent = `${site.label} ${on ? 'on' : 'off'}. Reload open ${site.label} tabs.`;
+        status.className = 'status ok';
+      })();
+    });
+    box.append(label);
+  }
+}
+
 async function init() {
+  initGroupLinks().catch(() => {});
   const settings = await getSettings();
 
   (document.getElementById('trackerUrl') as HTMLInputElement).value = settings.trackerUrl;
-  // Auto-generate an extension secret on first load so the user never has
-  // to think about it. They still have to paste this value into
-  // EXTENSION_SHARED_SECRET on the tracker .env — that's the side we can't
-  // write to from here.
-  let secret = settings.extensionSecret;
-  if (!secret) {
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    secret = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
-    await saveSettings({ extensionSecret: secret });
-  }
-  (document.getElementById('extensionSecret') as HTMLInputElement).value = secret;
   (document.getElementById('amazonLastSync') as HTMLInputElement).value = settings.amazonLastSync;
   (document.getElementById('walmartLastSync') as HTMLInputElement).value = settings.walmartLastSync;
   (document.getElementById('costcoLastSync') as HTMLInputElement).value = settings.costcoLastSync;
 
-  const userSection = document.getElementById('userSection') as HTMLElement;
   const select = document.getElementById('userSelect') as HTMLSelectElement;
 
   if (settings.trackerUrl) {
-    await loadUsers(settings.trackerUrl);
-    if (settings.userId) select.value = settings.userId;
+    const waiting = await localPairingStore().get();
+    if (waiting && waiting.trackerUrl === trackerBase(settings.trackerUrl)) {
+      setPairStatus('Waiting for approval in the tracker tab…');
+      watchPairing(waiting.trackerUrl);
+      await showUsers(settings.trackerUrl);
+    } else {
+      await showPairState(settings.trackerUrl);
+    }
+    // Re-register the status-banner content script if we already hold
+    // permission for this origin (e.g. after a browser restart).
+    await ensureTrackerScriptRegistered(settings.trackerUrl);
   }
 
   document.getElementById('connect')!.addEventListener('click', async () => {
-    const trackerUrl = (document.getElementById('trackerUrl') as HTMLInputElement).value.trim();
+    const trackerUrl = trackerBase((document.getElementById('trackerUrl') as HTMLInputElement).value);
     if (!trackerUrl) return;
+    // Ask for access to just this origin so the sync-status banner can run
+    // there, instead of the extension holding <all_urls> permanently.
+    // permissions.request must be the first call in the click (before any
+    // await), or Brave drops the user gesture.
+    const granting = grantTrackerAccess(trackerUrl).catch(() => false);
     await saveSettings({ trackerUrl });
-    await loadUsers(trackerUrl);
+    await granting;
+    // A secret the tracker already accepts is kept; otherwise pair to get one.
+    if (await showPairState(trackerUrl) === 'rejected') await startPairing(trackerUrl);
   });
 
   document.getElementById('saveUser')!.addEventListener('click', async () => {
@@ -106,6 +230,8 @@ async function init() {
       }
 
       status.textContent = `Backfilling ${orders.length} orders…`;
+      await initScrapeConfig();
+      const W = getScrape('walmart');
       let filled = 0;
       let skipped = 0;
 
@@ -114,9 +240,9 @@ async function init() {
         await new Promise(r => setTimeout(r, 800));
 
         try {
-          const url = order.platform === 'Walmart'
-            ? (order.sourceUrl ?? `https://www.walmart.com/orders/${order.orderNumber}`)
-            : `https://www.amazon.com/gp/your-account/order-details?orderID=${order.orderNumber}`;
+          // Amazon is passive-only: never fetch Amazon pages automatically.
+          if (order.platform !== 'Walmart') { skipped++; continue; }
+          const url = order.sourceUrl ?? W.url('orderDetail', 'walmart.com', { orderNumber: order.orderNumber });
           const resp = await chrome.runtime.sendMessage({ type: 'FETCH_HTML', url });
           if (resp?.error || !resp?.html) { skipped++; continue; }
 
@@ -126,70 +252,31 @@ async function init() {
           let address = '';
 
           if (order.platform === 'Walmart') {
-            // Walmart embeds the full order in __NEXT_DATA__ at
-            // props.pageProps.initialData.data.order. Mirrors what the
-            // walmart content script does on detail-page fetch.
+            // Walmart embeds the full order in __NEXT_DATA__ (paths in the
+            // scrape config's walmart labels). Mirrors what the walmart
+            // content script does on detail-page fetch.
             if (!order.itemDescription || !order.shippingAddress) {
-              const nextDataEl = doc.querySelector('#__NEXT_DATA__');
+              const nextDataEl = doc.querySelector(W.selectors.nextData);
               if (nextDataEl?.textContent) {
                 try {
-                  const nd = JSON.parse(nextDataEl.textContent) as {
-                    props?: { pageProps?: { initialData?: { data?: { order?: Record<string, unknown> } } } };
-                  };
-                  const ndOrder = nd.props?.pageProps?.initialData?.data?.order;
+                  const ndOrder = nextDataOrder(JSON.parse(nextDataEl.textContent), W);
                   if (ndOrder) {
-                    const groupsKey = Object.keys(ndOrder).find(k => k.startsWith('groups_'));
-                    const firstGroup = groupsKey ? (ndOrder[groupsKey] as unknown[])?.[0] as Record<string, unknown> : null;
+                    const firstGroup = walmartFirstGroup(ndOrder, W);
                     if (!order.itemDescription) {
-                      const firstItem = (firstGroup?.items as unknown[])?.[0] as Record<string, unknown>;
-                      const name = (firstItem?.productInfo as Record<string, unknown>)?.name as string | undefined;
+                      const name = groupItemName(firstGroup, W);
                       if (name) title = name.slice(0, 120);
                     }
                     if (!order.shippingAddress) {
-                      const addrStr = ((firstGroup?.deliveryAddress as Record<string, unknown>)?.address as Record<string, unknown>)?.addressString;
+                      const addrStr = readPath(firstGroup, W.labels.groupAddressPath);
                       if (typeof addrStr === 'string' && addrStr.trim()) address = addrStr.slice(0, 200);
                     }
                   }
                 } catch { /* ignore */ }
               }
               if (!title) {
-                const productEl = doc.querySelector('[data-testid="productName"]');
+                const productEl = doc.querySelector(W.selectors.productName);
                 const t = (productEl?.textContent ?? '').trim();
                 if (t.length > 5) title = t.slice(0, 120);
-              }
-            }
-          } else {
-            // Amazon
-            if (!order.itemDescription) {
-              const titleSelectors = [
-                '[data-component="itemTitle"] a',
-                '.yohtmlc-item a.a-link-normal',
-                '.a-link-normal[href*="/dp/"]',
-              ];
-              for (const sel of titleSelectors) {
-                const el = doc.querySelector(sel);
-                const t = (el?.textContent ?? '').trim().replace(/\s+/g, ' ');
-                if (t.length > 5) { title = t.slice(0, 120); break; }
-              }
-              if (!title) {
-                for (const a of Array.from(doc.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
-                  if (!/\/dp\/[A-Z0-9]{10}|\/gp\/product\/[A-Z0-9]{10}/.test(a.href)) continue;
-                  const t = (a.textContent ?? '').trim().replace(/\s+/g, ' ');
-                  if (t.length > 5) { title = t.slice(0, 120); break; }
-                }
-              }
-            }
-            if (!order.shippingAddress) {
-              const headers = Array.from(doc.querySelectorAll('h5'));
-              for (const h of headers) {
-                if (!/ship\s+to/i.test(h.textContent ?? '')) continue;
-                const ul = h.nextElementSibling;
-                if (!ul || ul.tagName !== 'UL') continue;
-                const items = Array.from(ul.querySelectorAll('li span.a-list-item'))
-                  .map(el => (el.innerHTML ?? '').replace(/<br\s*\/?>/gi, ', ').replace(/<[^>]+>/g, '').trim().replace(/\s+/g, ' '))
-                  .filter(t => t && !/^united states$/i.test(t));
-                const addrItems = items.slice(1);
-                if (addrItems.length > 0) { address = addrItems.join(', ').slice(0, 200); break; }
               }
             }
           }

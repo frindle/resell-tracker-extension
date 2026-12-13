@@ -1,21 +1,21 @@
 {
   "manifest_version": 3,
   "name": "Reselling Tracker Sync",
-  "version": "1.1.75",
+  "version": "2.0.2",
   "description": "Auto-syncs Amazon and Walmart orders to your Resell Tracker instance",
   "permissions": [
     "storage",
     "alarms",
     "tabs",
-    "scripting"
+    "scripting",
+    "debugger",
+    "downloads"
   ],
   "host_permissions": [
-    "https://www.amazon.com/*",
-    "https://www.walmart.com/*",
-    "https://www.costco.com/*",
-    "https://ecom-api.costco.com/*",
-    "http://*/*",
     "https://*/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -54,6 +54,15 @@
         "https://www.costco.com/myaccount*"
       ],
       "js": [
+        "content/costco-config.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://www.costco.com/myaccount*"
+      ],
+      "js": [
         "content/costco.js"
       ],
       "run_at": "document_idle"
@@ -73,16 +82,6 @@
       ],
       "js": [
         "content/cashbackmonitor.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "http://*/*",
-        "https://*/*"
-      ],
-      "js": [
-        "content/tracker-status.js"
       ],
       "run_at": "document_idle"
     }

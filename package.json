@@ -1,25 +1,24 @@
 {
   "name": "resell-tracker-extension",
-  "version": "1.0.1",
+  "version": "2.0.2",
   "description": "",
   "main": "index.js",
   "scripts": {
     "build": "node build.js",
-    "build:firefox": "node build.js --firefox",
-    "build:all": "node build.js && node build.js --firefox",
-    "package:firefox": "node build.js --firefox && cd dist-firefox && zip -r ../resell-tracker-sync-firefox.zip .",
+    "build:all": "node build.js",
     "watch": "node build.js --watch",
-    "watch:firefox": "node build.js --firefox --watch"
+    "test": "node --experimental-strip-types --test test/*.test.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
-    "@types/chrome": "^0.1.42",
-    "@types/webextension-polyfill": "^0.12.5",
+    "@types/chrome": "^0.3.9",
+    "@types/webextension-polyfill": "^0.12.6",
     "esbuild": "^0.28.0",
     "typescript": "^7.0.2",
-    "webextension-polyfill": "^0.12.0"
+    "webextension-polyfill": "^0.12.0",
+    "linkedom": "^0.18.5"
   }
 }

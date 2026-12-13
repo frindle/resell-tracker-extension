@@ -1,68 +1,15 @@
-interface CbmRate {
-  portal: string;
-  rate: string;
-  category: string | null;
-}
+import { getScrape, initScrapeConfig } from '../lib/scrapeConfig';
+import { merchantFromPath, parseCbmRates } from '../lib/cbmParse';
 
-// Each cbm2 table may be under a section heading (Cashback, Travel Miles/Points, etc.)
-// We treat anything non-cashback as a note in the category field.
-function parseTables(): CbmRate[] {
-  const rates: CbmRate[] = [];
-  let currentCategory: string | null = null;
-
-  // Walk the DOM looking for section headings and cbm2 tables
-  const walker = document.createTreeWalker(
-    document.body,
-    NodeFilter.SHOW_ELEMENT,
-    null,
-  );
-
-  let node: Node | null = walker.nextNode();
-  while (node) {
-    const el = node as Element;
-    // Section headings like <h2 class="...">Cashback</h2> or <div class="cbm-section-title">
-    if (/^H[2-4]$/i.test(el.tagName) || el.classList.contains('cbm-section-title') || el.classList.contains('cbm_tab_title')) {
-      const text = el.textContent?.trim() ?? '';
-      if (text && text.length < 60) {
-        currentCategory = text.toLowerCase() === 'cashback' ? null : text;
-      }
-    }
-
-    if (el.tagName === 'TABLE' && el.classList.contains('cbm2')) {
-      const rows = el.querySelectorAll('tr');
-      rows.forEach(row => {
-        // Portal name: <a href="/go-to/Portal/merchant">Portal</a> in second td.l
-        const cells = row.querySelectorAll('td.l');
-        if (cells.length < 2) return;
-        const portalAnchor = cells[1]?.querySelector('a[href*="/go-to/"]');
-        const portal = portalAnchor?.textContent?.trim();
-        // Rate: <span id="ra*"> in third td.l
-        const rateSpan = cells[2]?.querySelector('span[id^="ra"]');
-        const rate = rateSpan?.textContent?.trim();
-        if (portal && rate && rate !== 'n/a' && rate !== 'N/A') {
-          rates.push({ portal, rate, category: currentCategory });
-        }
-      });
-    }
-
-    node = walker.nextNode();
-  }
-
-  return rates;
-}
-
-function merchantFromUrl(): string | null {
-  const m = location.pathname.match(/\/cashback-store\/([^/]+)/);
-  return m ? m[1].replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : null;
-}
-
-function scrapeAndSend() {
+async function scrapeAndSend() {
+  await initScrapeConfig();
+  const S = getScrape('cashbackmonitor');
   // Vendor name passed as query param by extension when it opens this page
   const params = new URLSearchParams(location.search);
-  const merchant = params.get('vendor') || merchantFromUrl();
+  const merchant = params.get('vendor') || merchantFromPath(location.pathname, S);
   if (!merchant) return;
 
-  const rates = parseTables();
+  const rates = parseCbmRates(document.body, S);
   // Send rates (or empty) to the background — background handles the POST to the tracker
   // so we avoid cashbackmonitor.com's CSP blocking cross-origin fetch from content scripts
   chrome.runtime.sendMessage({
@@ -76,7 +23,7 @@ function scrapeAndSend() {
 
 // Run after page is idle so JS-rendered rates are in the DOM
 if (document.readyState === 'complete') {
-  scrapeAndSend();
+  scrapeAndSend().catch(() => {});
 } else {
-  window.addEventListener('load', scrapeAndSend);
+  window.addEventListener('load', () => { scrapeAndSend().catch(() => {}); });
 }

@@ -1,5 +1,18 @@
 import { getSettings } from '../lib/storage';
+import { originsFor, missingOrigins, requestGrant } from '../lib/access';
 import type { ApiLogEntry } from '../lib/types';
+import { isNewerVersion } from '../lib/version';
+import { describeScrapeStatus, SCRAPE_STATUS_KEY } from '../lib/scrapeConfig';
+import { describePlanStatus, PLAN_STATUS_KEY } from '../lib/planRemote';
+
+async function showScrapeConfig() {
+  const el = document.getElementById('scrapeConfigLabel');
+  if (!el) return;
+  const got = await chrome.storage.local.get([SCRAPE_STATUS_KEY, PLAN_STATUS_KEY]).catch(() => ({} as Record<string, unknown>));
+  el.textContent = describeScrapeStatus(got[SCRAPE_STATUS_KEY] as Parameters<typeof describeScrapeStatus>[0])
+    + ' · ' + describePlanStatus(got[PLAN_STATUS_KEY] as Parameters<typeof describePlanStatus>[0]);
+}
+showScrapeConfig();
 
 async function checkVersions(trackerUrl: string | undefined) {
   const manifest = chrome.runtime.getManifest();
@@ -12,7 +25,7 @@ async function checkVersions(trackerUrl: string | undefined) {
       trackerUrl ? fetch(`${trackerUrl.replace(/\/$/, '')}/api/version`).then(r => r.json()).catch(() => null) : Promise.resolve(null),
     ]);
     const latestExt = (extTags as { name: string }[]).find(t => /^v?\d/.test(t.name))?.name.replace(/^v/, '');
-    const extOutdated = latestExt && latestExt !== extVersion;
+    const extOutdated = latestExt && isNewerVersion(latestExt, extVersion);
 
     // The popup is the extension's surface — only flag extension updates
     // here. Tracker/dashboard updates surface inside the tracker app
@@ -42,6 +55,56 @@ async function init() {
     document.getElementById('pollStatus')!.textContent = 'active';
     document.getElementById('pollStatus')!.className = 'status ok';
   }
+
+  try {
+    const cap = await chrome.runtime.sendMessage({ type: 'AMAZON_CAPTURE_STATUS' }) as
+      { sentToday: number; lastOk: boolean; lastText: string; queued: number; running: boolean; run: { text: string; status: string } | null } | null;
+    if (cap) {
+      document.getElementById('capStatus')!.textContent = `${cap.sentToday} today`;
+      document.getElementById('capStatus')!.className = `status ${cap.lastText ? (cap.lastOk ? 'ok' : 'fail') : 'idle'}`;
+      const q = cap.queued ? ` (${cap.queued} queued)` : '';
+      document.getElementById('capMeta')!.textContent = (cap.lastText || 'no pages sent yet') + q;
+      if (cap.run) document.getElementById('runMeta')!.textContent = `Last sync: ${cap.run.text}`;
+      (document.getElementById('syncNowBtn') as HTMLButtonElement).disabled = cap.running;
+    }
+  } catch { /* background asleep */ }
+
+  // Host permissions can be opt-in (Firefox MV3, Brave site access): show a clear grant state instead of failing silently.
+  const wanted = originsFor(settings.trackerUrl);
+  const refresh = async () => {
+    const miss = await missingOrigins(chrome.permissions, wanted);
+    const row = document.getElementById('accessRow')!;
+    row.style.display = miss.length ? 'flex' : 'none';
+    (document.getElementById('syncNowBtn') as HTMLButtonElement).disabled = miss.length > 0;
+    return miss;
+  };
+  let missing = await refresh();
+  if (missing.length) {
+    const grantBtn = document.getElementById('grantBtn')!;
+    // No await before permissions.request: Brave drops the user gesture otherwise.
+    grantBtn.addEventListener('click', () => {
+      const p = requestGrant(chrome.permissions, missing, wanted);
+      p.then(async r => {
+        document.getElementById('runMeta')!.textContent = r.message;
+        if (r.ok) location.reload();
+        else {
+          document.getElementById('grantTabBtn')!.style.display = 'inline-block';
+        }
+      });
+    });
+    // The browser prompt can close the popup; also re-check when focus returns (tab / standalone window).
+    window.addEventListener('focus', () => { refresh().then(m => { missing = m; if (!m.length) location.reload(); }); });
+    document.getElementById('grantTabBtn')!.addEventListener('click', () => {
+      chrome.tabs.create({ url: chrome.runtime.getURL('popup/popup.html?standalone=1') });
+    });
+  }
+
+  document.getElementById('syncNowBtn')!.addEventListener('click', async () => {
+    const btn = document.getElementById('syncNowBtn') as HTMLButtonElement;
+    btn.disabled = true;
+    const r = await chrome.runtime.sendMessage({ type: 'AMAZON_SYNC_NOW' }).catch(() => null) as { started?: boolean; reason?: string } | null;
+    document.getElementById('runMeta')!.textContent = r?.started ? 'Sync running in a visible tab...' : (r?.reason ?? 'could not start');
+  });
 
   document.getElementById('openSettings')!.addEventListener('click', e => {
     e.preventDefault();

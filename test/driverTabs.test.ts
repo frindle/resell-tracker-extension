@@ -1,0 +1,75 @@
+// plan2Driver records child tabs for the orphan sweep; planDriver shows adopted and portal tabs. Stubbed chrome, made-up ids.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { register } from 'node:module';
+
+// The drivers import their siblings without an extension (the bundler resolves those); give node the same resolution.
+register('data:text/javascript,' + encodeURIComponent(`
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+export async function resolve(spec, ctx, next) {
+  if (spec.startsWith('.') && !/\\.[a-z]+$/.test(spec) && ctx.parentURL) {
+    const u = new URL(spec + '.ts', ctx.parentURL);
+    if (existsSync(fileURLToPath(u))) return next(u.href, ctx);
+  }
+  return next(spec, ctx);
+}`), import.meta.url);
+const { chromeDriver2, closeOrphanPlanPages } = await import('../src/background/plan2Driver.ts');
+const { chromeDriver } = await import('../src/background/planDriver.ts');
+
+function stub(winState = 'minimized') {
+  const log = { store: {} as Record<string, any>, removedTabs: [] as number[], win: [] as any[], active: [] as number[], created: null as null | ((t: any) => void) };
+  const area = {
+    get: async (k: string) => (k in log.store ? { [k]: log.store[k] } : {}),
+    set: async (o: Record<string, unknown>) => { Object.assign(log.store, o); },
+    remove: async (k: string) => { delete log.store[k]; },
+  };
+  const tabs: Record<number, any> = { 7: { id: 7, windowId: 3, url: 'https://shop.example.com/' }, 8: { id: 8, windowId: 4, openerTabId: 7, url: 'https://shop.example.com/x' } };
+  (globalThis as any).chrome = {
+    storage: { session: area, local: area },
+    runtime: { getPlatformInfo: async () => ({}) },
+    windows: {
+      create: async () => ({ id: 3, tabs: [{ id: 7 }] }),
+      update: async (id: number, o: any) => { log.win.push({ id, ...o }); return {}; },
+      get: async (id: number) => ({ id, state: winState }),
+      remove: async () => {},
+    },
+    tabs: {
+      remove: async (id: number) => { log.removedTabs.push(id); },
+      get: async (id: number) => tabs[id],
+      update: async (id: number, o: any) => { if (o.active) log.active.push(id); return tabs[id]; },
+      onCreated: { addListener: (f: any) => { log.created = f; }, removeListener: () => {} },
+    },
+  };
+  return { log, tabs };
+}
+
+test('a child tab a page opens is recorded, so the orphan sweep closes it too', async () => {
+  const { log, tabs } = stub();
+  const d = chromeDriver2('https://t.example.com', {}, fetch, ['shop.example.com']);
+  await d.open('https://shop.example.com/');
+  log.created!(tabs[8]);
+  await new Promise(r => setTimeout(r, 5));
+  assert.deepEqual(log.store.planRunPages.map((p: any) => p.tabId).sort(), [7, 8]);
+  await closeOrphanPlanPages();
+  assert.deepEqual(log.removedTabs.sort(), [7, 8]);
+  await d.closeAll();
+});
+
+test('showTab brings up an adopted tab and a portal tab in a minimized window', async () => {
+  const { log, tabs } = stub();
+  const d = chromeDriver('https://t.example.com', {}, ['shop.example.com']);
+  const own = await d.open('https://shop.example.com/');
+  d.watch(own);
+  log.created!(tabs[8]);
+  await d.showTab!(8);
+  assert.deepEqual(log.active, [8]);
+  assert.deepEqual(log.win, [{ id: 4, focused: true, state: 'normal' }]);
+  tabs[9] = { id: 9, windowId: 4 };
+  d.adopt(9);
+  await d.showTab!(9);
+  assert.deepEqual(log.active, [8, 9]);
+  await d.showTab!(99);
+  assert.deepEqual(log.active, [8, 9]);
+  await d.closeAll();
+});

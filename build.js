@@ -3,16 +3,21 @@ const fs = require('fs');
 const path = require('path');
 
 const watch = process.argv.includes('--watch');
-const target = process.argv.includes('--firefox') ? 'firefox' : 'chrome';
-const outdir = target === 'firefox' ? 'dist-firefox' : 'dist';
+// Chrome and Brave only (1.8.0): plans name their own hosts, which needs the https://*/* host permission, and
+// Firefox treats host access as opt-in. Firefox builds are gone.
+if (process.argv.includes('--firefox')) { console.error('Firefox builds were dropped in 1.8.0 (Chrome and Brave only).'); process.exit(1); }
+const target = 'chrome';
+const outdir = 'dist';
 
 const backgroundEntry = { 'background': 'src/background/index.ts' };
 const contentEntries = {
   'content/amazon': 'src/content/amazon.ts',
   'content/walmart': 'src/content/walmart.ts',
   'content/costco': 'src/content/costco.ts',
+  'content/costco-config': 'src/content/costco-config.ts',
   'content/bigskybuyers': 'src/content/bigskybuyers.ts',
   'content/cashbackmonitor': 'src/content/cashbackmonitor.ts',
+  'content/group-links': 'src/content/group-links.ts',
   'content/api-spy-bridge': 'src/content/api-spy-bridge.ts',
   'content/tracker-status': 'src/content/tracker-status.ts',
   'options/options': 'src/options/options.ts',
@@ -47,6 +52,8 @@ function buildManifest(target) {
   if (target === 'firefox') {
     // Firefox MV3 uses background scripts not service_worker
     base.background = { scripts: ['background.js'] };
+    // Firefox has no chrome.debugger (the eGift card photos); the run skips photos there.
+    base.permissions = base.permissions.filter(p => p !== 'debugger');
     base.browser_specific_settings = {
       gecko: {
         id: 'resell-tracker-sync@penndalton',
