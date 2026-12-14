@@ -99,14 +99,18 @@ export function pageText(c: PageCfg) {
  * Where the card is on the print page, in page coordinates, for the photo; null when it is not
  * found. `ready` is false while an image inside it is still loading.
  */
-export function cardRect(selector: string): { x: number; y: number; width: number; height: number; ready: boolean } | null {
+export function cardRect(selector: string, to = ''): { x: number; y: number; width: number; height: number; ready: boolean } | null {
   let el: Element | null = null;
   try { el = selector ? document.querySelector(selector) : null; } catch { el = null; }
   if (!el) return null;
   const r = el.getBoundingClientRect();
-  if (r.width < 20 || r.height < 20) return null;
+  // `to`: the photo ends at the bottom of that element (e.g. the card number and PIN), not of `selector`.
+  let end: Element | null = null;
+  if (to) { try { end = document.querySelector(to); } catch { end = null; } if (!end) return null; }
+  const height = end ? end.getBoundingClientRect().bottom - r.top : r.height;
+  if (r.width < 20 || height < 20) return null;
   const ready = Array.from(el.querySelectorAll('img')).every(i => i.complete);
-  return { x: Math.max(0, r.left + window.scrollX), y: Math.max(0, r.top + window.scrollY), width: Math.min(r.width, 4000), height: Math.min(r.height, 8000), ready };
+  return { x: Math.max(0, r.left + window.scrollX), y: Math.max(0, r.top + window.scrollY), width: Math.min(r.width, 4000), height: Math.min(height, 8000), ready };
 }
 
 export function enterEmail(email: string, c: SubmitCfg): boolean {
