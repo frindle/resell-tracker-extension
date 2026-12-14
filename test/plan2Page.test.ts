@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHTML } from 'linkedom';
 import * as P from '../src/lib/plan2Page.ts';
-import { denySource } from '../src/lib/plan2.ts';
+import { clickDenySource, denySource } from '../src/lib/plan2.ts';
 
 const DENY = denySource();
 const H = ['shop.example.com'];
@@ -155,4 +155,33 @@ test('fill: a submit is refused when the form has an icon-only deny submit contr
   assert.equal((p2Read({ fields: { v: { selector: '#pw', attr: 'value' } } }) as Record<string, string | null>).v, null);
   assert.equal((p2Read({ fields: { v: { selector: '#cn', attr: 'value' } } }) as Record<string, string | null>).v, null);
   assert.ok(d);
+});
+
+test('click.text: a leaf div with matching text is clicked; redeem and balance controls are denied', () => {
+  const CLICK_DENY = clickDenySource();
+  page(`<div class="a"><div id="open">Open gift card</div></div><div id="rd">Redeem</div><span id="bal">Apply to your balance</span><div id="nest"><b>Open gift card</b></div>`);
+  assert.equal(p2Click({ text: '^\\s*open gift card\\s*$' }, CLICK_DENY).status, 'ok');
+  assert.equal(p2Click({ text: '^redeem$' }, CLICK_DENY).status, 'denied');
+  assert.equal(p2Click({ text: 'apply to your balance' }, CLICK_DENY).status, 'denied');
+  assert.equal(p2Click({ text: '^nothing here$' }, CLICK_DENY).status, 'none');
+  assert.equal(p2Click({ text: '(' }, CLICK_DENY).status, 'none');
+  assert.equal(P.p2Click({ text: '^open gift card$' }, CLICK_DENY, false, ['other.example.com']).status, 'none');
+});
+
+test('markEnd: tags the lowest end by selector, label, or exact text; reports a missing start or end', () => {
+  const doc = page(`<main><p>Card</p><div id="row"><span id="k">Card number</span><span id="v">0000 1111</span></div><div id="pin">1234</div></main>`);
+  const tagged = () => doc.querySelector('[data-rt-end]')?.id ?? doc.querySelector('[data-rt-end]')?.tagName;
+  assert.equal(P.p2MarkEnd('body', [{ selector: '#pin' }], H), 'ok');
+  assert.equal(tagged(), 'pin');
+  assert.equal(P.p2MarkEnd('body', [{ text: '00001111' }], H), 'ok');
+  assert.equal(tagged(), 'v');
+  assert.equal(P.p2MarkEnd('body', [{ label: 'card number' }], H), 'ok');
+  assert.equal(tagged(), 'row');
+  assert.equal(doc.querySelectorAll('[data-rt-end]').length, 1);
+  assert.equal(P.p2MarkEnd('body', [{ text: 'nope' }, { label: 'missing' }, { selector: '#gone' }, { selector: '(' }], H), 'no-end');
+  assert.equal(doc.querySelectorAll('[data-rt-end]').length, 0);
+  assert.equal(P.p2MarkEnd('#nostart', [{ selector: '#pin' }], H), 'no-start');
+  assert.equal(P.p2MarkEnd('body', [{ selector: '#pin' }], ['other.example.com']), 'no-start');
+  assert.equal(P.p2MarkEnd('body', [], H), 'ok');
+  assert.equal(doc.querySelectorAll('[data-rt-end]').length, 0);
 });
