@@ -1,0 +1,58 @@
+Format: lower-cased, punctuation removed (the real text has both). <w> any word, <n> any token with a digit, <money>, <date>, <url>, <email>; "+" means one or more. A page diagnostic keeps words the page showed that are plain words; ids and names are <id> or <w>.
+Component: ext-visit-amazon
+What failed: command-failed (text), class selector
+Expected result: Each order page is read and sent to the tracker.
+
+Each order page is read and sent to the tracker.
+
+Page diagnostic at the moment of failure:
+page path: /gp/your-account/order-details
+page title: order details
+headings:
+  - <w> to
+  - <w>
+  - <w>
+  - <money>+
+  - <w>+
+  - order details
+  - items from your <w>
+buttons:
+  - <w>
+  - <w> to <w> <n>
+  - <w> to change <w> or <w>
+  - <w> account and <w>
+  - open all <w>
+  - open <w>
+  - <w>+ details
+  - <w> details
+  - <w> home details
+  - gift <w> details
+  - home <w> details
+  - <w> details
+links:
+  - <w>
+  - search <w>
+  - cart <w>
+  - home <w>
+  - your orders <w>
+  - <w>
+  - <w>+
+  - <w> to <w> <n>
+  - <w> a <w> for <w> in <w>+ the <w> is <w>
+  - <w> account <w>
+  - returns orders
+  - <n> items in cart
+labels:
+  - select the <w> you <w> to search in
+  - search <w>
+images:
+  - alt: (none) | host: m.media-amazon.com | path: /images/<id>/<id>/<id>/<id>/<id>
+  - alt: <w> <n> <w> with <w> for <w> <n> | host: m.media-amazon.com | path: /images/<id>/<id>/images/<id>/<id>
+  - alt: <w> <n> <w> with <w> for <w> <n> | host: m.media-amazon.com | path: /images/<id>/<id>/images/<id>/<id>
+  - alt: <w> | host: m.media-amazon.com | path: /images/<id>/<id>/<id>/<id>
+  - alt: <w> | host: m.media-amazon.com | path: /images/<id>/<id>/<id>/<id>
+  - alt: <w> | host: m.media-amazon.com | path: /images/<id>/<id>/<id>/<id>
+  - alt: (none) | host: m.media-amazon.com | path: /images/<id>/<id>
+  - alt: <w> for <w> <n> <w> for <w> <n> <w> <n> <w> | host: m.media-amazon.com | path: /images/<id>/<id>/images/<id>/<id>
+  - alt: <w> for home <w> and it <w> <n> <w> | host: images-na.ssl-images-amazon.com | path: /images/<id>/<id>
+  - alt: in <w> a <w> <n> | host: images-na.ssl-images-amazon.com | path: /images/<id>/<id>
