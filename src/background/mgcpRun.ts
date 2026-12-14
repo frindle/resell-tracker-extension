@@ -3,9 +3,11 @@
 // the card tab, and wait for the card to show. Any bot check is cleared by the owner by hand in that
 // tab (it is brought forward); nothing here solves or clicks inside one. Never clicks "Redeem".
 // Then it reads the card, photographs the page down to the PIN and posts it to the tracker.
+// Amazon eGift links (/gc/n/<id>, behind the owner's Amazon login) take the other path, captureAmazon: open, read the
+// labelled card number and PIN, photograph the page down to them. It clicks NOTHING (never Redeem or "Apply to your balance").
 // Numbers, PINs and links are never logged or reported: the result is counts and fixed codes only.
 
-import { isAllowedMgcpLink, pendingMgcpLinks, parseUberCard, type UberCardText } from '../lib/mgcpCommand';
+import { isAllowedMgcpLink, isAmazonGiftLink, pendingMgcpLinks, parseUberCard, parseAmazonGiftPage, type UberCardText, type PendingLink } from '../lib/mgcpCommand';
 import { cardCamera } from './egiftShot';
 import { realClickAt } from './realClick';
 import { bringToFront } from './tabFront';
@@ -51,6 +53,65 @@ async function clickOpen(tabId: number): Promise<boolean> {
 
 async function patchLink(base: string, headers: Record<string, string>, orderId: number, linkId: number, status: 'failed') {
   await fetch(`${base}/api/extension/mgcp`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ orderId, linkId, status }) }).catch(() => {});
+}
+
+const AMAZON_WAIT_MS = 60_000;
+
+/** Page script: the page text, and whether it is a sign-in page. */
+function readAmazon(): { text: string; signIn: boolean } {
+  return { text: (document.body?.innerText || '').slice(0, 50_000), signIn: /\/ap\/(?:signin|cvf)|\/signin/.test(location.pathname) || !!document.querySelector('form[name="signIn"], #ap_email') };
+}
+
+/** Page script: tags the lowest element showing the card number or PIN, so the photo can end there. */
+function markEnd(values: string[]): boolean {
+  const norm = (t: string) => t.replace(/\s+/g, '');
+  let best: Element | null = null;
+  for (const el of Array.from(document.body.querySelectorAll('*'))) {
+    if (el.children.length || !values.includes(norm(el.textContent || ''))) continue;
+    if (!best || el.getBoundingClientRect().bottom > best.getBoundingClientRect().bottom) best = el;
+  }
+  best?.setAttribute('data-rt-end', '1');
+  return !!best;
+}
+
+/** One Amazon eGift link; returns null when saved, else a fixed failure code. Reads only: no click. */
+async function captureAmazon(base: string, headers: Record<string, string>, orderId: number, p: PendingLink): Promise<string | null> {
+  if (!p.merchant || !p.value) return 'no-card-info';
+  let page: OpenPage | undefined;
+  let cam: ReturnType<typeof cardCamera> | undefined;
+  try {
+    page = await openVisibleTab(p.link);
+    const tabId = page.tabId;
+    if (tabId == null) return 'error-tab';
+    let parsed: ReturnType<typeof parseAmazonGiftPage> = null;
+    let signedOut = false;
+    for (const end = Date.now() + AMAZON_WAIT_MS; Date.now() < end && !parsed; await sleep(POLL_MS)) {
+      const r = await run(tabId, readAmazon);
+      if (!r) continue;
+      parsed = parseAmazonGiftPage(r.text);
+      signedOut = r.signIn;
+      if (signedOut) break;
+    }
+    if (!parsed) return signedOut ? 'amazon-signed-out' : 'no-code-found';
+    await run(tabId, markEnd as never, [[parsed.cardNumber, ...(parsed.pin ? [parsed.pin] : [])]]);
+    cam = cardCamera(tabId);
+    const shot = await cam.shoot('body', '[data-rt-end]');
+    const form = new FormData();
+    form.set('orderId', String(orderId));
+    form.set('linkId', String(p.id));
+    form.set('merchant', p.merchant);
+    form.set('value', String(p.value));
+    form.set('cardNumber', parsed.cardNumber);
+    if (parsed.pin) form.set('pin', parsed.pin);
+    if (shot) form.set('barcode', new Blob([Uint8Array.from(atob(shot), ch => ch.charCodeAt(0))], { type: 'image/jpeg' }), 'card.jpg');
+    const res = await fetch(`${base}/api/extension/mgcp`, { method: 'POST', headers, body: form });
+    return res.ok ? null : `save-http-${res.status}`;
+  } catch {
+    return 'error';
+  } finally {
+    await cam?.close().catch(() => {});
+    if (page) await closePageWindow(page);
+  }
 }
 
 /** One link; returns null when saved, else a fixed failure code. */
@@ -117,8 +178,10 @@ export async function runMgcpOrder(base: string, headers: Record<string, string>
     const links = pendingMgcpLinks(await res.json().catch(() => null));
     let saved = 0;
     const failures: string[] = [];
-    for (const { id, link } of links) {
-      const why = isAllowedMgcpLink(link) ? await captureOne(base, headers, orderId, id, link) : 'link-rejected';
+    for (const p of links) {
+      const { id, link } = p;
+      const why = isAmazonGiftLink(link) ? await captureAmazon(base, headers, orderId, p)
+        : isAllowedMgcpLink(link) ? await captureOne(base, headers, orderId, id, link) : 'link-rejected';
       if (!why) { saved++; continue; }
       failures.push(why);
       await patchLink(base, headers, orderId, id, 'failed');
