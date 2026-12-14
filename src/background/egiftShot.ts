@@ -48,10 +48,10 @@ export function cardCamera(tabId: number) {
     return typeof data === 'string' && data.length > 100 && data.length <= MAX_B64 ? data : null;
   }
 
-  async function locate(selector: string) {
+  async function locate(selector: string, to = '') {
     let rect: ReturnType<typeof cardRect> = null;
     for (let i = 0; i < READY_TRIES; i++) {
-      rect = (await chrome.scripting.executeScript({ target: { tabId }, func: cardRect, args: [selector] }))[0]?.result ?? null;
+      rect = (await chrome.scripting.executeScript({ target: { tabId }, func: cardRect, args: [selector, to] }))[0]?.result ?? null;
       if (!rect || rect.ready) break;
       await sleep(1000);
     }
@@ -78,7 +78,7 @@ export function cardCamera(tabId: number) {
 
   return {
     /** Base64 JPEG of the card (the element `selector` names, else the visible page), or null. */
-    async shoot(selector: string): Promise<string | null> {
+    async shoot(selector: string, to?: string): Promise<string | null> {
       if (off) return null;
       try {
         if (!attached) {
@@ -86,7 +86,7 @@ export function cardCamera(tabId: number) {
           attached = true;
           chrome.debugger.onDetach.addListener(onDetach);
         }
-        let rect = await locate(selector);
+        let rect = await locate(selector, to);
         if (!warmed) {
           // The first capture after attaching can come back with the part below the viewport filled from
           // stale tiles: the card cut off at its code and the top of the page repeated under it (seen on the
@@ -94,7 +94,7 @@ export function cardCamera(tabId: number) {
           warmed = true;
           if (!bringForward && (await capture(rect)) === 'timeout') bringForward = true;
           await sleep(WARM_MS);
-          rect = await locate(selector);
+          rect = await locate(selector, to);
         }
         if (!bringForward) {
           const shot = await capture(rect);
