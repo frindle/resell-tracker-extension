@@ -43,8 +43,9 @@ test('every step type validates in a minimal plan', () => {
     { id: 's', do: 'post', to: 'result', data: { a: '{r1.a}' }, files: [{ role: 'label', from: 'im' }] },
     { id: 't', do: 'fail', code: 'nope-here' },
     { id: 'u', do: 'pause', minMs: 1000, maxMs: 2000 },
+    { id: 'v', do: 'shoot', to: [{ selector: '#pin' }], into: 'sh' },
   ];
-  const r = ok(base({}, steps));
+  const r = ok(base({ minInterpreter: 5 }, steps));
   assert.deepEqual(r, { ok: true });
   const seen = new Set<string>();
   const walk = (list: any[]) => { for (const s of list) { seen.add(s.do); walk(s.then ?? []); walk(Array.isArray(s.else) ? s.else : []); walk(s.steps ?? []); } };
@@ -306,7 +307,7 @@ test('interpreter 5: each new feature without minInterpreter 5 is refused, and b
   bad(v5([{ id: 's', do: 'shoot', to: [], into: 'i' }]), /1\.\.4 ends/);
   bad(v5([{ id: 's', do: 'shoot', to: [{ selector: 'a', label: 'b' }], into: 'i' }]), /exactly one/);
   bad(v5([{ id: 's', do: 'shoot', to: [{ text: '{nope}' }], into: 'i' }]), /not set before/);
-  bad(v5([{ id: 's', do: 'shoot' }]), /name/);
+  bad(v5([{ id: 's', do: 'shoot' }]), /\.into must be/);
 });
 
 test('interpreter 5: an older extension marks such a plan unavailable, never runs it', () => {
