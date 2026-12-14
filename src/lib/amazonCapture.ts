@@ -33,7 +33,10 @@ export function isBlockedPage(doc: Document): boolean {
   // name="signIn"> in the top nav (the account flyout). It is not a sign-in
   // page, and counting it blocked every Sync now on page 1 (2026-11-20).
   const S = getScrape('amazon');
-  if (doc.querySelector(S.selectors.blockedSignIn)) return true;
+  // Only match sign-in forms (not the hidden navbar form).
+  // Do NOT match #ap_email, #ap_password, or standalone password inputs
+  // — those appear on legitimate order-details pages for gift-card codes.
+  if (doc.querySelector("form[name=\"signIn\"]:not(#ap_navbar_form)")) return true;
   if (doc.querySelector(S.selectors.blockedCaptcha)) return true;
   const text = doc.documentElement?.textContent ?? '';
   if (S.regex('agentBlock', 'i').test(text.slice(0, 20000))) return true;
