@@ -8,6 +8,7 @@ import { openPageWindow } from './pageWindow';
 import { runEgiftOrder, egiftRunActive } from './egiftRun';
 import { runEgiftPlan } from './egiftPlan';
 import { closeOrphanPlanPages } from './plan2Driver';
+import { createPollLoop } from '../lib/pollLoop';
 import { claimPlan2Run, mappedPlanFor, releasePlan2Run, runPlanCommand } from './plan2Command';
 import { realClickAt } from './realClick';
 import { parseEgiftPayload } from '../lib/egiftCommand';
@@ -84,7 +85,7 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create('scrapeConfig', { delayInMinutes: 1, periodInMinutes: 360 });
   refreshScrapeConfig().catch(() => {});
   chrome.alarms.create('pollCommands', { when: Date.now() + 2000, periodInMinutes: 1 });
-  pollAndExecuteCommands().catch(console.error);
+  pollUntilIdle().catch(console.error);
   reregisterTrackerScript();
   syncGroupLinkScripts().catch(() => {});
 });
@@ -93,7 +94,7 @@ chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create('scrapeConfig', { delayInMinutes: 1, periodInMinutes: 360 });
   refreshScrapeConfig().catch(() => {});
   chrome.alarms.create('pollCommands', { when: Date.now() + 2000, periodInMinutes: 1 });
-  pollAndExecuteCommands().catch(console.error);
+  pollUntilIdle().catch(console.error);
   reregisterTrackerScript();
   syncGroupLinkScripts().catch(() => {});
 });
@@ -102,7 +103,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === 'pollCommands') {
     // Finishes a pairing approved after the options page was closed; a no-op when none is waiting.
     stepPairing(localPairingStore(), savePaired, (url, init) => fetch(url, init), Date.now()).catch(() => {});
-    pollAndExecuteCommands().catch(console.error);
+    pollUntilIdle().catch(console.error);
     flushQueue().catch(console.error); // retries queued captures against the tracker only
   }
 });
@@ -308,7 +309,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       chrome.storage.local.set({ lastForcedPoll: now });
-      pollAndExecuteCommands().catch(e => console.error('[BG] forced poll error', e));
+      pollUntilIdle().catch(e => console.error('[BG] forced poll error', e));
       sendResponse({ ok: true, skipped: false });
     });
     return true; // async response
@@ -686,6 +687,15 @@ chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
 
 type TrackerCommand = { id: number; type: string; payload: string | null };
 
+// Counts commands that started running (every runner patches 'running' first; skipped ones never do).
+let commandsStarted = 0;
+// After a poll that ran something, poll again at once instead of waiting for the next alarm.
+const pollUntilIdle = createPollLoop(async () => {
+  const before = commandsStarted;
+  await pollAndExecuteCommands();
+  return commandsStarted - before;
+});
+
 async function pollAndExecuteCommands() {
   await chrome.storage.local.set({ lastPoll: Date.now() });
   const { trackerUrl, apiKey, extensionSecret, userId } = await import('../lib/storage').then(m => m.getSettings());
@@ -890,7 +900,7 @@ const takenCostcoIds = new Set<number>();
 
 async function patchCommand(base: string, id: number, status: string, headers: Record<string, string>, result?: unknown) {
   // A run starts with no picture kept; a failure leaves with the picture its runner took before closing the tab.
-  if (status === 'running') clearDiag();
+  if (status === 'running') { commandsStarted++; clearDiag(); }
   else if (status === 'failed') result = withDiag(result);
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
