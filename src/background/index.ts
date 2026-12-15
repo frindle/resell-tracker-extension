@@ -7,7 +7,6 @@ import { runCarrierItems, parseCarrierPayload, carrierRunActive, closeOrphanCarr
 import { openPageWindow } from './pageWindow';
 import { runEgiftOrder, egiftRunActive } from './egiftRun';
 import { runEgiftPlan } from './egiftPlan';
-import { runMgcpOrder, mgcpRunActive } from './mgcpRun';
 import { closeOrphanPlanPages } from './plan2Driver';
 import { claimPlan2Run, mappedPlanFor, releasePlan2Run, runPlanCommand } from './plan2Command';
 import { realClickAt } from './realClick';
@@ -836,20 +835,6 @@ async function pollAndExecuteCommands() {
       try {
         const report = await runReturnLabel(base, headers, plan);
         await patchCommand(base, cmd.id, report.status, headers, report.status === 'done' ? report.result : { error: report.error });
-      } catch {
-        await patchCommand(base, cmd.id, 'failed', headers, { error: 'error' });
-      }
-      continue;
-    }
-    if (cmd.type === 'SCRAPE_MGCP') {
-      // Uber eGift cards the sidecar handed over (bot check): read in a visible tab the owner can clear by hand.
-      if (mgcpRunActive()) continue;
-      await patchCommand(base, cmd.id, 'running', headers);
-      const plan = parseEgiftPayload(cmd.payload, userId);
-      if ('error' in plan) { await patchCommand(base, cmd.id, 'failed', headers, { error: plan.error }); continue; }
-      try {
-        const report = await runMgcpOrder(base, headers, plan.orderId);
-        await patchCommand(base, cmd.id, report.status, headers, report.result);
       } catch {
         await patchCommand(base, cmd.id, 'failed', headers, { error: 'error' });
       }

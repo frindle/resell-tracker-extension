@@ -2,13 +2,15 @@
 // debugger. It opens background tabs, runs the bundled page functions (src/lib/plan2Page.ts), and closes
 // only the tabs this run opened. Nothing read from a page is logged here.
 import type { Driver2 } from '../lib/plan2Run';
-import { p2Click, p2Fill, p2FindImage, p2Key, p2Probe, p2Read, p2Scroll, p2Select, type P2ClickRes } from '../lib/plan2Page';
+import { p2Click, p2Fill, p2FindImage, p2Key, p2MarkEnd, p2Probe, p2Read, p2Scroll, p2Select, type P2ClickRes } from '../lib/plan2Page';
 import { mergeReads } from '../lib/plan2';
 import { downloadMatches, fetchBytesChecked, fetchDataChecked, type FetchLike } from '../lib/plan2Net';
 import { realClickAt, detachRealClick } from './realClick';
 import { printPagePdf } from './pagePdf';
 import { asPage, closePageWindow, forgetPages, openPageWindow, recalledPages, rememberPages, type OpenPage } from './pageWindow';
 import { planRunHeld } from '../lib/planGate';
+import { bringToFront } from './tabFront';
+import { cardCamera } from './egiftShot';
 
 const KEEPALIVE_MS = 20_000;
 // The pages a run has open, recorded so a worker the browser restarted mid-run can still close them.
@@ -34,9 +36,13 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
   const record = () => rememberPages(PAGES_KEY, [...opened].map((tabId): OpenPage => ({ tabId, windowId: windows.get(tabId) })));
   // A tab a page opens itself (window.open, target=_blank) counts as ours: it is closed with the run and counted against the cap.
   // It is recorded too, so the orphan sweep after a worker restart closes it along with the opener.
+  // Tabs a page opened, with when, so a click that follows its new tab can find it.
+  const spawned: Array<{ id: number; opener: number; at: number }> = [];
   const onTab = (t: chrome.tabs.Tab) => {
-    if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) { opened.add(t.id); void record(); }
+    if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) { opened.add(t.id); spawned.push({ id: t.id, opener: t.openerTabId, at: Date.now() }); void record(); }
   };
+  const cams = new Map<number, ReturnType<typeof cardCamera>>();
+  const shown = new Map<number, { windowId: number; wasMinimized: boolean }>();
   try { chrome.tabs.onCreated?.addListener(onTab); } catch { /* not available */ }
   const net = fetch as unknown as FetchLike;
   const run = async <T>(tabId: number, func: (...a: never[]) => T, args: unknown[], allFrames = false): Promise<T[]> => {
@@ -63,6 +69,39 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
       try { return new URL((await chrome.tabs.get(tab)).url ?? '').hostname.toLowerCase(); } catch { return ''; }
     },
     tabCount: () => opened.size,
+    async show(tab) {
+      try {
+        const t = await chrome.tabs.get(tab);
+        const win = await chrome.windows.get(t.windowId).catch(() => null);
+        await bringToFront(tab, windows.get(tab) ?? t.windowId);
+        shown.set(tab, { windowId: t.windowId, wasMinimized: win?.state === 'minimized' });
+        // The owner is told by the window coming forward and a badge on the toolbar icon (no extra permission needed).
+        await chrome.action?.setBadgeText?.({ text: '!' }).catch(() => {});
+      } catch { /* best-effort: the wait goes on */ }
+    },
+    async hide(tab) {
+      const s = shown.get(tab);
+      shown.delete(tab);
+      await chrome.action?.setBadgeText?.({ text: '' }).catch(() => {});
+      // Only a window this run un-minimized goes back; a window the owner already had open stays as it is.
+      if (s?.wasMinimized) await chrome.windows.update(s.windowId, { state: 'minimized' }).catch(() => {});
+    },
+    async followTab(opener, since, waitMs) {
+      for (const end = Date.now() + waitMs; ; await new Promise(r => setTimeout(r, 250))) {
+        const hit = spawned.find(s => s.opener === opener && s.at >= since && opened.has(s.id));
+        if (hit) return hit.id;
+        if (Date.now() >= end) return null;
+      }
+    },
+    async shoot(tab, spec) {
+      const marked = await one(tab, p2MarkEnd, [spec.selector, spec.to]);
+      if (marked !== 'ok') return marked === 'no-end' ? 'no-end' : null;
+      let cam = cams.get(tab);
+      if (!cam) { cam = cardCamera(tab); cams.set(tab, cam); }
+      const b64 = await cam.shoot(spec.selector, spec.to.length ? '[data-rt-end]' : undefined);
+      await one(tab, p2MarkEnd, [spec.selector, []]).catch(() => {});
+      return b64 ? { b64 } : null;
+    },
     async probe(tab, cond, allFrames) { return (await run(tab, p2Probe, [cond], allFrames)).some(Boolean); },
     async click(tab, spec, deny) {
       const loc: P2ClickRes[] = await run(tab, p2Click, [spec, deny, false], spec.allFrames === true);
@@ -117,6 +156,9 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
     async closeAll() {
       clearInterval(keep);
       try { chrome.tabs.onCreated?.removeListener(onTab); } catch { /* not available */ }
+      for (const cam of cams.values()) await cam.close().catch(() => {});
+      cams.clear();
+      for (const id of [...shown.keys()]) await this.hide?.(id);
       for (const id of opened) { await detachRealClick(id); await closePageWindow({ tabId: id, windowId: windows.get(id) }); }
       opened.clear();
       windows.clear();

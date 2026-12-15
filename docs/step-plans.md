@@ -183,7 +183,7 @@ A format-2 plan (`"format": 2`) names its own `hosts`, typed `inputs` and `steps
 signed file (manifest `host_permissions` is `https://*/*`), so a new merchant needs no release; the
 bundled host denylist (Safety rule 1) still applies. The
 steps are `open navigate wait click fill select key scroll read image pdf fetch download set if each
-break stop post fail pause`. `post` with `to: "result"` sends `{commandId, plan, planVersion, data, files}`
+break stop post fail pause shoot`. `post` with `to: "result"` sends `{commandId, plan, planVersion, data, files}`
 to the tracker's `/api/extension/plan-result`, where a handler keyed by plan name takes over. Any other
 `to` is an endpoint name: the data is posted as the body to `/api/extension/<name>` (Safety rule 2). A plan
 file may map a command type to a plan (`commands: {FETCH_RETURN_LABEL: "amazonReturnLabel"}`); a
@@ -191,7 +191,7 @@ command that cannot run its plan falls back to the built-in runner. `RUN_PLAN` `
 any plan by name.
 
 Hard rules no plan can override: password and payment-card inputs are never filled; controls labelled
-place order, buy, pay, checkout, transfer, withdraw, send money, delete, cancel order or sign out are
+place order, buy, pay, checkout, transfer, withdraw, send money, delete, cancel order, sign out, redeem or apply to balance are
 never clicked (a plan may add words, never remove any); no cookie or storage reads; a value read from
 one site is never put in a URL or body for another site; files are checked by magic bytes and size.
 
@@ -204,6 +204,27 @@ Interpreter 4 (2.0.0) takes hosts and endpoint names from the signed file for bo
 allowlist and endpoint tables are gone, replaced by the bundled denylist and the fixed `/api/extension/` prefix.
 A plan that posts to a name other than `result` or `egift` must say `minInterpreter: 4` (the validator insists),
 so an older extension reports "too old" instead of calling the plan invalid.
+
+Interpreter 5 (general plan features; a plan that uses any of them says `minInterpreter: 5`, which the validator insists on, so an older
+extension marks the plan unavailable and falls back to the built-in runner or "unknown command" instead of misrunning it):
+
+- `wait` with `show: true` brings the page to the front (its window made normal and focused, a `!` badge on the toolbar icon) after
+  `showAfterMs` (default 20000) while the condition still does not hold, so a person can clear a bot check or click through by hand.
+  `timeoutMs` may then be up to 600000 (ten minutes; 300000 without `show`). The window is minimized again when the wait ends, on a
+  match or a timeout. Nothing in a plan solves or clicks inside a check.
+- `click` with `follow: true`: when the click opens a new tab (a portal link), the run carries on in that tab (it counts against the tab
+  cap and is closed with the run); when none opens within six seconds it stays in the same tab.
+- `click` with `text`: a regex over the text of leaf elements of any tag, for controls that are styled divs or spans. The click deny
+  rules apply as for any click.
+- `shoot`: `{selector?, to: [{selector} | {label} | {text}], into}` takes a JPEG from the top of `selector` (default the page) down to the
+  bottom of the lowest `to` element: a `selector`, a `label` (an element whose text starts with it, with the value beside it) or an
+  exact `text` (usually a template such as `{card.number}`, matched with spaces removed). No end found fails as `shoot-end-not-found`
+  (a photo is never taken at the wrong height). The photo is a file like an `image`, and rides on a `post` to `result`.
+- The click deny words now also include `redeem` and `apply to (your) balance`. They apply to clicks and fills only: a URL may still
+  contain `/redeem` (an eGift link does).
+
+A mapped command's payload is the plan's inputs, so one command runs one plan on one set of typed values. A payload that holds a list
+(several links) cannot map; queue one command per link (or `RUN_PLAN` with the plan name and the link as an input). A plan cannot fetch a work list from the tracker (its own host is refused), so the tracker puts the values in the command.
 
 Negotiation: the plan fetch carries `interp`, `steps` and `caps`. A plan with `minInterpreter` or `needs` the
 extension lacks is marked unavailable, not rejected.

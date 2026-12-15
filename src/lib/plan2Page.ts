@@ -33,7 +33,7 @@ export type P2ClickRes = { status: 'ok' | 'none' | 'denied'; x?: number; y?: num
  * unnamed control. When locating, what is actually at the centre point (and its nearest clickable ancestor) must pass
  * the same deny test and must be the target or inside it, so an overlay or a covering element cannot take the click.
  */
-export function p2Click(spec: Pick<ClickSpec2, 'selector' | 'clickable' | 'orText'>, deny: string, click: boolean, hosts: readonly string[]): P2ClickRes {
+export function p2Click(spec: Pick<ClickSpec2, 'selector' | 'clickable' | 'orText' | 'text'>, deny: string, click: boolean, hosts: readonly string[]): P2ClickRes {
   if (!hosts.includes((location.hostname ?? '').toLowerCase())) return { status: 'none' };
   const rx = (src: string) => { try { return src ? new RegExp(src, 'i') : null; } catch { return null; } };
   const qa = (sel: string | undefined): HTMLElement[] => { try { return sel ? Array.from(document.querySelectorAll(sel)) as HTMLElement[] : []; } catch { return []; } };
@@ -65,6 +65,8 @@ export function p2Click(spec: Pick<ClickSpec2, 'selector' | 'clickable' | 'orTex
   let el: HTMLElement | null = qa(spec.selector)[0] ?? null;
   if (!el && spec.clickable) { const want = spec.clickable.toLowerCase(); el = all.find(e => label(e).toLowerCase().includes(want)) ?? null; }
   if (!el && spec.orText) { const re = rx(spec.orText); if (re) el = all.find(e => re.test(label(e))) ?? null; }
+  // A control that is not a button or link (a styled div or span): a leaf element whose own text matches. The deny rules below still apply.
+  if (!el && spec.text) { const re = rx(spec.text); if (re) el = qa('button, a, [role="button"], div, span').find(e => e.children.length === 0 && re.test((e.textContent || '').trim())) ?? null; }
   if (!el || (el as HTMLInputElement).disabled) return { status: 'none' };
   if (!denyRe) return { status: 'denied' };
   /** True when the element has no name at all or its name hits the deny words. */
@@ -262,4 +264,40 @@ export function p2FindImage(spec: ImageSpec, hosts: readonly string[]): { url: s
   const m = /^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/.exec(src);
   if (m) return { b64: m[1] };
   return /^https:\/\//.test(src) ? { url: src } : null;
+}
+
+/**
+ * Tags the element a `shoot` photo ends at (data-rt-end) and says whether the photo can be taken: 'no-start' when the
+ * start element is missing or the page is not on a plan host, 'no-end' when ends were asked for and none matched.
+ * Ends: a selector (first match), a `label` (a leaf whose text starts with it; the photo takes in the value beside it),
+ * or an exact `text` (a leaf whose text, spaces removed, equals it, such as a card number read earlier). The lowest end wins.
+ * With no ends the tag is only cleared.
+ */
+export function p2MarkEnd(start: string, ends: Array<{ selector?: string; label?: string; text?: string }>, hosts: readonly string[]): 'ok' | 'no-start' | 'no-end' {
+  if (!hosts.includes((location.hostname ?? '').toLowerCase())) return 'no-start';
+  for (const e of Array.from(document.querySelectorAll('[data-rt-end]'))) e.removeAttribute('data-rt-end');
+  try { if (!document.querySelector(start)) return 'no-start'; } catch { return 'no-start'; }
+  if (!ends.length) return 'ok';
+  const norm = (t: string) => t.replace(/\s+/g, '');
+  const leaves = (): Element[] => Array.from(document.body.querySelectorAll('*')).filter(e => !e.children.length);
+  let best: Element | null = null;
+  const consider = (el: Element | null | undefined) => { if (el && (!best || el.getBoundingClientRect().bottom > best.getBoundingClientRect().bottom)) best = el; };
+  for (const e of ends) {
+    if (e.selector !== undefined) { try { consider(document.querySelector(e.selector)); } catch { /* bad selector: no end */ } }
+    else if (e.text !== undefined) { const want = norm(e.text); if (want) for (const el of leaves()) if (norm(el.textContent || '') === want) consider(el); }
+    else if (e.label !== undefined) {
+      const want = e.label.trim().toLowerCase();
+      for (const el of leaves()) {
+        const t = (el.textContent || '').trim();
+        if (!want || !t.toLowerCase().startsWith(want)) continue;
+        // A bare label: its value sits in the parent beside it.
+        const parent = el.parentElement;
+        const pt = (parent?.innerText || '').trim();
+        consider(t.length <= want.length + 2 && parent && parent !== document.body && pt.length > t.length && pt.length < 400 ? parent : el);
+      }
+    }
+  }
+  if (!best) return 'no-end';
+  (best as Element).setAttribute('data-rt-end', '1');
+  return 'ok';
 }

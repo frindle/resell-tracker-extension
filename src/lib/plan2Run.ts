@@ -4,8 +4,8 @@
 // (a value read from one site is never put in a URL or body sent to another) and the step/time caps.
 // Values read from pages live only in memory here: failure reports carry fixed words, never values.
 import {
-  PLAN2_CAPS, DEFAULT_IMAGE_BYTES, INTERPRETER_VERSION, denySource, endpointPath, effectiveLimits2, lookupPath, sameSite, sniffFile, textDenied, urlDenied, urlOnHosts, wholeRef,
-  type ClickSpec2, type Cond2, type ImageSpec, type PageCond, type Plan2, type ReadSpec2, type Step2,
+  PLAN2_CAPS, DEFAULT_IMAGE_BYTES, INTERPRETER_VERSION, clickDenySource, endpointPath, effectiveLimits2, lookupPath, sameSite, sniffFile, textDenied, urlDenied, urlOnHosts, wholeRef,
+  type ClickSpec2, type Cond2, type ImageSpec, type PageCond, type Plan2, type ReadSpec2, type ShootSpec, type Step2,
 } from './plan2.ts';
 
 export interface FileVal { role?: string; mime: string; b64: string; format: string }
@@ -33,6 +33,14 @@ export interface Driver2 {
   fetchData(tab: number | null, url: string, method: 'GET' | 'POST', headers: Record<string, string>, body: string | undefined, maxBytes: number, hosts: readonly string[]): Promise<{ status: number; text: string; tooBig?: boolean } | null>;
   /** POSTs JSON to a tracker path resolved from a bundled endpoint name; true when saved. */
   post(path: string, body: unknown): Promise<boolean>;
+  /** Brings the tab's window to the front, normal and focused, and tells the owner something needs them. Absent: the wait just goes on. */
+  show?(tab: number): Promise<void>;
+  /** Puts the window back the way `show` found it (minimized again) and clears the notice. */
+  hide?(tab: number): Promise<void>;
+  /** The tab a click opened from `opener` since `since` (driver clock), waiting up to `waitMs`; null when the click opened none. */
+  followTab?(opener: number, since: number, waitMs: number): Promise<number | null>;
+  /** A JPEG (base64) from the top of the page's `selector` down to the lowest `to` element; 'no-end' when no end was found, null when it failed. */
+  shoot?(tab: number, spec: ShootSpec): Promise<{ b64: string } | 'no-end' | null>;
   /** Hook for src/lib/pageDiag.ts (sanitized page snapshot on failure). Not wired yet; see plan2Command.ts. */
   diag?(tab: number): Promise<unknown>;
   closeAll(): Promise<void>;
@@ -63,7 +71,7 @@ function sniffB64(b: string): ReturnType<typeof sniffFile> {
 
 export async function runPlan2(name: string, plan: Plan2, version: number, driver: Driver2, rawInputs: Record<string, unknown>, opts: RunOpts = {}): Promise<Report2> {
   const lim = effectiveLimits2(plan);
-  const deny = denySource(plan.deny);
+  const deny = clickDenySource(plan.deny);
   const vars: Vars = { ...rawInputs };
   /** The hosts a variable's value was read from (inputs have none). A value built from several variables keeps every origin. */
   const origin: Record<string, string[]> = {};
@@ -155,11 +163,23 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
       case 'wait': {
         const timeout = step.timeoutMs ?? 40_000;
         const poll = step.pollMs ?? 1500;
-        const until = driver.now() + timeout;
-        while (true) {
-          await driver.sleep(poll);
-          try { if (await evalCond(step.until)) return 'next'; } catch { /* still loading or navigating */ }
-          if (driver.now() >= until) return step.optional === true ? 'next' : fail(step, elseCode(step, 'wait-timeout'));
+        const t0 = driver.now();
+        const until = t0 + timeout;
+        const showAt = t0 + (step.showAfterMs ?? 20_000);
+        let shown = false;
+        try {
+          while (true) {
+            await driver.sleep(poll);
+            try { if (await evalCond(step.until)) return 'next'; } catch { /* still loading or navigating */ }
+            if (driver.now() >= until) return step.optional === true ? 'next' : fail(step, elseCode(step, 'wait-timeout'));
+            // A person clears a check by hand: the page comes to the front once, after showAfterMs.
+            if (step.show === true && !shown && driver.now() >= showAt && tab != null) {
+              shown = true;
+              await driver.show?.(tab).catch(() => {});
+            }
+          }
+        } finally {
+          if (shown && tab != null) await driver.hide?.(tab).catch(() => {});
         }
       }
       case 'pause': {
@@ -168,8 +188,14 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
       }
       case 'click': {
         if (step.delayMs) await driver.sleep(step.delayMs);
-        const r = await driver.click(need(), { selector: step.selector, clickable: step.clickable, orText: step.orText, allFrames: step.allFrames }, deny);
-        if (r === 'ok') return 'next';
+        const since = driver.now();
+        const from = need();
+        const r = await driver.click(from, { selector: step.selector, clickable: step.clickable, orText: step.orText, text: step.text, allFrames: step.allFrames }, deny);
+        if (r === 'ok') {
+          // The click may have opened a tab (a portal link): carry on there. None opened: the same tab.
+          if (step.follow === true && driver.followTab) { const next = await driver.followTab(from, since, 6000).catch(() => null); if (next != null) { tab = next; tabs++; } }
+          return 'next';
+        }
         if (r === 'denied') return fail(step, 'click-denied', 'the control is on the deny list');
         return miss('click-not-found', 'no matching control');
       }
@@ -218,6 +244,26 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         const f = await fileFrom(step, b64, max);
         if (f === 'missing') return miss('image-not-found', 'image could not be fetched');
         if (f === 'bad') return miss('image-invalid', 'image failed the type or size check');
+        if (inputNames.has(step.into)) return fail(step, 'name-clash', 'a step may not write an input name');
+        files[step.into] = f; vars[step.into] = { file: step.into, format: f.format, bytes: b64Bytes(f.b64) };
+        return 'next';
+      }
+      case 'shoot': {
+        const max = Math.min(step.maxBytes ?? DEFAULT_IMAGE_BYTES, PLAN2_CAPS.fileBytes);
+        // `text` ends are values read earlier: they only pick an element on the same page and go nowhere else.
+        const to: ShootSpec['to'] = [];
+        for (const e of (step.to as ShootSpec['to'] | undefined) ?? []) {
+          if (e.text === undefined) { to.push(e); continue; }
+          const t = text(e.text);
+          if (t == null) return fail(step, 'bad-value', 'an end value did not resolve');
+          to.push({ text: t });
+        }
+        if (!driver.shoot) return miss('shoot-unavailable', 'this driver cannot take a photo');
+        const got = await driver.shoot(need(), { selector: step.selector ?? 'body', to });
+        if (got === 'no-end') return miss('shoot-end-not-found', 'no element to end the photo at');
+        if (!got) return miss('shoot-failed', 'the photo could not be taken');
+        const f = await fileFrom({ ...step, formats: ['jpg'] } as Step2, got.b64, max);
+        if (typeof f === 'string') return miss('shoot-invalid', 'the photo failed the type or size check');
         if (inputNames.has(step.into)) return fail(step, 'name-clash', 'a step may not write an input name');
         files[step.into] = f; vars[step.into] = { file: step.into, format: f.format, bytes: b64Bytes(f.b64) };
         return 'next';

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BASE_DENY_WORDS, CAPABILITIES, INTERPRETER_VERSION, STEP_NAMES, checkInputs, clickDenied2, denySource, fillDenied, mergeReads, sniffFile, unavailableReason,
+  BASE_DENY_WORDS, CAPABILITIES, CLICK_DENY_WORDS, INTERPRETER_VERSION, clickDenySource, STEP_NAMES, checkInputs, clickDenied2, denySource, fillDenied, mergeReads, sniffFile, unavailableReason,
   urlOnHosts, validatePlan2, sameSite, endpointPath, hostDenied, onTrackerSite, ENDPOINT_DENY, HOST_DENY_SUFFIXES, type Plan2,
 } from '../src/lib/plan2.ts';
 import { BUNDLED_PLANS, validatePlanFile } from '../src/lib/stepPlan.ts';
@@ -43,8 +43,9 @@ test('every step type validates in a minimal plan', () => {
     { id: 's', do: 'post', to: 'result', data: { a: '{r1.a}' }, files: [{ role: 'label', from: 'im' }] },
     { id: 't', do: 'fail', code: 'nope-here' },
     { id: 'u', do: 'pause', minMs: 1000, maxMs: 2000 },
+    { id: 'v', do: 'shoot', to: [{ selector: '#pin' }], into: 'sh' },
   ];
-  const r = ok(base({}, steps));
+  const r = ok(base({ minInterpreter: 5 }, steps));
   assert.deepEqual(r, { ok: true });
   const seen = new Set<string>();
   const walk = (list: any[]) => { for (const s of list) { seen.add(s.do); walk(s.then ?? []); walk(Array.isArray(s.else) ? s.else : []); walk(s.steps ?? []); } };
@@ -276,4 +277,55 @@ test('urlDenied and textDenied read paths, queries and bodies as words', async (
   assert.equal(urlDenied('https://shop.example.com/returns/label', ['label']), true);
   for (const n of ['cvn', 'card_expiry', 'verificationCode', 'creditcard'.replace('creditcard', 'credit-card')]) assert.equal(FILL_DENY_NAME.test(n.toLowerCase()), true, n);
   assert.equal(clickDenied2('Log off'), true);
+});
+
+// ---- interpreter 5: show, follow, click text, shoot, click-only deny words ----
+const v5 = (steps: unknown[], over: Record<string, unknown> = {}) => base({ minInterpreter: 5, ...over }, [{ id: 'o', do: 'open', url: 'https://shop.example.com/a' }, ...steps]);
+
+test('interpreter 5: wait.show, click.follow, click.text and shoot validate with minInterpreter 5', () => {
+  assert.ok(INTERPRETER_VERSION >= 5);
+  assert.ok(STEP_NAMES.includes('shoot'));
+  assert.deepEqual(ok(v5([
+    { id: 'w', do: 'wait', until: { exists: '#card' }, show: true, showAfterMs: 5000, timeoutMs: 600_000 },
+    { id: 'c', do: 'click', text: '^\\s*open card\\s*$', follow: true },
+    { id: 'r', do: 'read', fields: { n: { regex: 'Number\\s*(\\d+)' } }, into: 'card' },
+    { id: 's', do: 'shoot', to: [{ selector: '#pin' }, { label: 'PIN' }, { text: '{card.n}' }], into: 'img' },
+  ])), { ok: true });
+  assert.deepEqual(ok(v5([{ id: 's', do: 'shoot', into: 'img' }])), { ok: true });
+});
+
+test('interpreter 5: each new feature without minInterpreter 5 is refused, and bad forms are refused', () => {
+  const noMin = (steps: unknown[]) => base({}, [{ id: 'o', do: 'open', url: 'https://shop.example.com/a' }, ...steps]);
+  bad(noMin([{ id: 'w', do: 'wait', until: { exists: '#x' }, show: true }]), /wait\.show need minInterpreter 5/);
+  bad(noMin([{ id: 'c', do: 'click', text: 'x', follow: true }]), /need minInterpreter 5/);
+  bad(base({ minInterpreter: 4 }, [{ id: 's', do: 'shoot', into: 'img' }]), /shoot need minInterpreter 5/);
+  bad(v5([{ id: 'w', do: 'wait', until: { exists: '#x' }, timeoutMs: 600_000 }]), /integer 100\.\.300000/);
+  bad(v5([{ id: 'w', do: 'wait', until: { exists: '#x' }, show: true, timeoutMs: 600_001 }]), /integer 100\.\.600000/);
+  bad(v5([{ id: 'w', do: 'wait', until: { exists: '#x' }, showAfterMs: 10 }]), /needs show: true/);
+  bad(v5([{ id: 'w', do: 'wait', until: { exists: '#x' }, show: 'yes' }]), /true or false/);
+  bad(v5([{ id: 'c', do: 'click', text: '(' }]), /valid regex/);
+  bad(v5([{ id: 's', do: 'shoot', to: [], into: 'i' }]), /1\.\.4 ends/);
+  bad(v5([{ id: 's', do: 'shoot', to: [{ selector: 'a', label: 'b' }], into: 'i' }]), /exactly one/);
+  bad(v5([{ id: 's', do: 'shoot', to: [{ text: '{nope}' }], into: 'i' }]), /not set before/);
+  bad(v5([{ id: 's', do: 'shoot' }]), /\.into must be/);
+});
+
+test('interpreter 5: an older extension marks such a plan unavailable, never runs it', () => {
+  const p = { ...v5([{ id: 's', do: 'shoot', into: 'img' }]), minInterpreter: INTERPRETER_VERSION + 1 };
+  assert.match(unavailableReason(p)!, /needs interpreter/);
+  // Without minInterpreter the older validator would call the step unknown: also unavailable, never run.
+  const file = validatePlanFile({ version: 1, plans: { p: { ...v5([{ id: 'x', do: 'teleport' }]), minInterpreter: 4 } } });
+  assert.equal(file.ok, true);
+  assert.match((file as any).file.unavailable.p, /^invalid:.*unknown step/);
+  assert.deepEqual(Object.keys((validatePlanFile({ version: 1, plans: { p } }) as any).file.plans2), []);
+  assert.ok(CAPABILITIES.includes('showPage') && CAPABILITIES.includes('followTab'));
+  assert.equal(unavailableReason(base({ needs: ['shoot', 'showPage'] })), null);
+});
+
+test('click deny: redeem and apply-to-balance are refused on a click, but a /redeem URL may still be opened', () => {
+  for (const w of ['Redeem', 'Redeem gift card', 'redeem now', 'Apply to your balance', 'Apply to balance']) assert.equal(clickDenied2(w), true, w);
+  assert.equal(clickDenied2('Open gift card'), false);
+  assert.match('Redeem', new RegExp(clickDenySource(['x']), 'i'));
+  assert.deepEqual(ok(base({}, [{ id: 'o', do: 'open', url: 'https://shop.example.com/gifts/redeem?x=1' }])), { ok: true });
+  for (const w of CLICK_DENY_WORDS) assert.match(w, new RegExp(clickDenySource(['reship']), 'i'));
 });

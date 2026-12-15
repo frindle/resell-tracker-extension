@@ -394,3 +394,99 @@ test('the title condition reaches the driver probe', async () => {
   assert.equal(r.status, 'failed');
   assert.deepEqual(seen, [{ title: 'consent|blocked' }]);
 });
+
+// ---- interpreter 5 ----
+class Fake5 extends Fake {
+  events: string[] = []; shots: any[] = []; followFor: number | null = null; shotResult: any = { b64: JPG }; followArgs: any[] = []; clickSpecs: any[] = [];
+  seen: any[] = []; tabs: number[] = [];
+  async click(t: number, s: any, deny: string) { this.clickSpecs.push(s); return super.click(t, s, deny); }
+  async show(t: number) { this.events.push(`show:${t}`); }
+  async hide(t: number) { this.events.push(`hide:${t}`); }
+  async followTab(op: number, _since: number, waitMs: number) { this.followArgs.push([op, waitMs]); return this.followFor; }
+  async shoot(t: number, spec: any) { this.events.push(`shoot:${t}`); this.shots.push(spec); return this.shotResult; }
+  async probe(t: number, c: any) { this.tabs.push(t); return super.probe(t, c); }
+}
+const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6]).toString('base64');
+const p5 = (steps: unknown[], over: Record<string, unknown> = {}) => plan(steps, { minInterpreter: 5, ...over });
+
+test('wait.show: the page is shown after showAfterMs, hidden when the wait ends, and a long timeout is allowed', async () => {
+  let n = 0;
+  const d = new Fake5({ conds: () => ++n > 8 });
+  const r = await run(p5([OPEN, { id: 'w', do: 'wait', until: { exists: '#card' }, show: true, showAfterMs: 3000, timeoutMs: 600_000, pollMs: 1000 }]), d);
+  assert.equal(r.status, 'done');
+  assert.deepEqual(d.events, ['show:1', 'hide:1']);
+});
+
+test('wait.show: a timeout still hides the page; no show before showAfterMs; no show without show:true', async () => {
+  const d = new Fake5({ conds: () => false });
+  const r = await run(p5([OPEN, { id: 'w', do: 'wait', until: { exists: '#card' }, show: true, showAfterMs: 2000, timeoutMs: 5000, pollMs: 1000 }]), d);
+  assert.equal(r.result.failure?.code, 'wait-timeout');
+  assert.deepEqual(d.events, ['show:1', 'hide:1']);
+  const quick = new Fake5({ conds: () => false });
+  await run(p5([OPEN, { id: 'w', do: 'wait', until: { exists: '#card' }, show: true, showAfterMs: 60_000, timeoutMs: 3000, pollMs: 1000 }]), quick);
+  assert.deepEqual(quick.events, []);
+  const plain = new Fake5({ conds: () => false });
+  await run(p5([OPEN, { id: 'w', do: 'wait', until: { exists: '#card' }, timeoutMs: 30_000, pollMs: 1000 }]), plain);
+  assert.deepEqual(plain.events, []);
+});
+
+test('wait.show on a driver without show still waits (no crash)', async () => {
+  const d = new Fake({ conds: () => false });
+  const r = await run(p5([OPEN, { id: 'w', do: 'wait', until: { exists: '#card' }, show: true, showAfterMs: 0, timeoutMs: 2000, pollMs: 500 }]), d);
+  assert.equal(r.result.failure?.code, 'wait-timeout');
+});
+
+test('click.follow carries on in the tab the click opened; no new tab keeps the same tab; the text spec reaches the driver', async () => {
+  const d = new Fake5({ conds: () => true });
+  d.followFor = 7;
+  await run(p5([OPEN, { id: 'c', do: 'click', text: '^open card$', follow: true }, { id: 'w', do: 'wait', until: { exists: '#x' }, timeoutMs: 1000 }]), d);
+  assert.equal(d.clickSpecs[0].text, '^open card$');
+  assert.deepEqual(d.followArgs[0][0], 1);
+  assert.equal(d.tabs.at(-1), 7);
+  const same = new Fake5({ conds: () => true });
+  await run(p5([OPEN, { id: 'c', do: 'click', clickable: 'Go', follow: true }, { id: 'w', do: 'wait', until: { exists: '#x' }, timeoutMs: 1000 }]), same);
+  assert.equal(same.tabs.at(-1), 1);
+  const nofollow = new Fake5({ conds: () => true });
+  nofollow.followFor = 9;
+  await run(p5([OPEN, { id: 'c', do: 'click', clickable: 'Go' }, { id: 'w', do: 'wait', until: { exists: '#x' }, timeoutMs: 1000 }]), nofollow);
+  assert.equal(nofollow.followArgs.length, 0);
+});
+
+test('click deny: the click carries the redeem words, and a denied click fails the step', async () => {
+  const d = new Fake5({ clicks: 'denied' });
+  const r = await run(p5([OPEN, { id: 'c', do: 'click', clickable: 'Redeem' }]), d);
+  assert.equal(r.result.failure?.code, 'click-denied');
+  assert.match('Redeem gift', new RegExp(d.denyArg, 'i'));
+  assert.match('apply to your balance', new RegExp(d.denyArg, 'i'));
+});
+
+test('shoot: ends are resolved (text from a read), the photo rides on the post, values are not reported', async () => {
+  const d = new Fake5({ reads: { fields: { number: '0000111122223333' } } });
+  const r = await run(p5([
+    OPEN,
+    { id: 'rd', do: 'read', fields: { number: { regex: '(\\d+)' } }, into: 'card' },
+    { id: 's', do: 'shoot', to: [{ selector: '#pin' }, { label: 'PIN' }, { text: '{card.number}' }], into: 'img' },
+    { id: 'p', do: 'post', to: 'result', data: { n: '{card.number}' }, files: [{ role: 'shot', from: 'img' }] },
+  ]), d);
+  assert.equal(r.status, 'done');
+  assert.deepEqual(d.shots[0], { selector: 'body', to: [{ selector: '#pin' }, { label: 'PIN' }, { text: '0000111122223333' }] });
+  assert.equal(d.posts[0].body.files[0].role, 'shot');
+  assert.equal(d.posts[0].body.files[0].mime, 'image/jpeg');
+  assert.ok(!JSON.stringify(r.result).includes('0000111122223333'));
+});
+
+test('shoot failures: no end found, a failed photo, a non-jpeg or oversize file; optional skips', async () => {
+  const s = { id: 's', do: 'shoot', to: [{ selector: '#pin' }], into: 'img' };
+  const code = async (shot: any, extra: Record<string, unknown> = {}) => {
+    const d = new Fake5(); d.shotResult = shot;
+    return (await run(p5([OPEN, { ...s, ...extra }]), d)).result.failure?.code;
+  };
+  assert.equal(await code('no-end'), 'shoot-end-not-found');
+  assert.equal(await code(null), 'shoot-failed');
+  assert.equal(await code({ b64: PNG }), 'shoot-invalid');
+  assert.equal(await code({ b64: JPG }, { maxBytes: 3 }), 'shoot-invalid');
+  assert.equal(await code('no-end', { else: 'card-not-shown' }), 'card-not-shown');
+  assert.equal(await code('no-end', { optional: true }), undefined);
+  const plain = new Fake();
+  assert.equal((await run(p5([OPEN, s]), plain)).result.failure?.code, 'shoot-unavailable');
+});
