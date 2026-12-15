@@ -5758,6 +5758,20 @@ product products print pdf qr media store stores package packages delivery deliv
     };
   }
 
+  // src/lib/pollLoop.ts
+  function createPollLoop(poll, maxRounds = 50) {
+    let busy = false;
+    return async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        for (let i = 0; i < maxRounds && await poll() > 0; i++) ;
+      } finally {
+        busy = false;
+      }
+    };
+  }
+
   // src/lib/plan2Run.ts
   var truthy = (v) => v != null && v !== "" && v !== false && v !== 0 && !(Array.isArray(v) && v.length === 0);
   var b64Bytes = (b) => Math.floor(b.length * 3 / 4) - (b.endsWith("==") ? 2 : b.endsWith("=") ? 1 : 0);
@@ -6983,7 +6997,7 @@ product products print pdf qr media store stores package packages delivery deliv
     refreshScrapeConfig().catch(() => {
     });
     chrome.alarms.create("pollCommands", { when: Date.now() + 2e3, periodInMinutes: 1 });
-    pollAndExecuteCommands().catch(console.error);
+    pollUntilIdle().catch(console.error);
     reregisterTrackerScript();
     syncGroupLinkScripts().catch(() => {
     });
@@ -6994,7 +7008,7 @@ product products print pdf qr media store stores package packages delivery deliv
     refreshScrapeConfig().catch(() => {
     });
     chrome.alarms.create("pollCommands", { when: Date.now() + 2e3, periodInMinutes: 1 });
-    pollAndExecuteCommands().catch(console.error);
+    pollUntilIdle().catch(console.error);
     reregisterTrackerScript();
     syncGroupLinkScripts().catch(() => {
     });
@@ -7005,7 +7019,7 @@ product products print pdf qr media store stores package packages delivery deliv
     if (alarm.name === "pollCommands") {
       stepPairing(localPairingStore(), savePaired, (url, init) => fetch(url, init), Date.now()).catch(() => {
       });
-      pollAndExecuteCommands().catch(console.error);
+      pollUntilIdle().catch(console.error);
       flushQueue().catch(console.error);
     }
   });
@@ -7176,7 +7190,7 @@ product products print pdf qr media store stores package packages delivery deliv
           return;
         }
         chrome.storage.local.set({ lastForcedPoll: now });
-        pollAndExecuteCommands().catch((e) => console.error("[BG] forced poll error", e));
+        pollUntilIdle().catch((e) => console.error("[BG] forced poll error", e));
         sendResponse({ ok: true, skipped: false });
       });
       return true;
@@ -7506,6 +7520,12 @@ product products print pdf qr media store stores package packages delivery deliv
     injectSpy(tabId).catch(() => {
     });
   });
+  var commandsStarted = 0;
+  var pollUntilIdle = createPollLoop(async () => {
+    const before = commandsStarted;
+    await pollAndExecuteCommands();
+    return commandsStarted - before;
+  });
   async function pollAndExecuteCommands() {
     await chrome.storage.local.set({ lastPoll: Date.now() });
     const { trackerUrl, apiKey, extensionSecret, userId } = await Promise.resolve().then(() => (init_storage(), storage_exports)).then((m) => m.getSettings());
@@ -7698,8 +7718,10 @@ product products print pdf qr media store stores package packages delivery deliv
   }
   var takenCostcoIds = /* @__PURE__ */ new Set();
   async function patchCommand(base, id, status, headers, result) {
-    if (status === "running") clearDiag();
-    else if (status === "failed") result = withDiag(result);
+    if (status === "running") {
+      commandsStarted++;
+      clearDiag();
+    } else if (status === "failed") result = withDiag(result);
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const res = await fetch(`${base}/api/extension/commands/${id}`, {
