@@ -41,6 +41,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.1.1
+
+- **Next command runs at once.** After a poll that ran a command, the extension polls again right away until one runs nothing, instead of waiting for the 1-minute alarm. Skipped commands do not trigger a repoll; one poll at a time.
+
 ### 2.1.0
 
 - **Signed plans can follow a click into a new tab** (interpreter 5). The Amazon eGift plan clicks "Get your gift card", which opens the card in a new tab; the run now carries on there and closes the tab afterwards.
