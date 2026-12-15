@@ -41,6 +41,12 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.1.0
+
+- **Signed plans can follow a click into a new tab** (interpreter 5). The Amazon eGift plan clicks "Get your gift card", which opens the card in a new tab; the run now carries on there and closes the tab afterwards.
+- New plan steps: `wait` can bring the page to the person for a hand-cleared check, `click` can match leaf text, and `shoot` photographs the page down to an element. Redeem and apply-to-balance are refused on clicks.
+- The built-in Uber eGift capture (SCRAPE_MGCP) is removed; gift cards are read by signed plans.
+
 ### 2.0.2
 
 - **Fix: Sync Amazon failed with "No current window".** A sync clicked in the tracker while the browser had no window open now opens its page in a new window instead of failing at once.

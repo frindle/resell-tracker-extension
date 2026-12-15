@@ -1886,7 +1886,7 @@ product products print pdf qr media store stores package packages delivery deliv
       titles: qa(c.itemTitle).map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean).slice(0, 60)
     };
   }
-  function cardRect(selector) {
+  function cardRect(selector, to = "") {
     let el = null;
     try {
       el = selector ? document.querySelector(selector) : null;
@@ -1895,9 +1895,19 @@ product products print pdf qr media store stores package packages delivery deliv
     }
     if (!el) return null;
     const r = el.getBoundingClientRect();
-    if (r.width < 20 || r.height < 20) return null;
+    let end = null;
+    if (to) {
+      try {
+        end = document.querySelector(to);
+      } catch {
+        end = null;
+      }
+      if (!end) return null;
+    }
+    const height = end ? end.getBoundingClientRect().bottom - r.top : r.height;
+    if (r.width < 20 || height < 20) return null;
     const ready = Array.from(el.querySelectorAll("img")).every((i) => i.complete);
-    return { x: Math.max(0, r.left + window.scrollX), y: Math.max(0, r.top + window.scrollY), width: Math.min(r.width, 4e3), height: Math.min(r.height, 8e3), ready };
+    return { x: Math.max(0, r.left + window.scrollX), y: Math.max(0, r.top + window.scrollY), width: Math.min(r.width, 4e3), height: Math.min(height, 8e3), ready };
   }
   function enterEmail(email, c) {
     const pick = (root, sel) => {
@@ -2036,10 +2046,10 @@ product products print pdf qr media store stores package packages delivery deliv
       const data = r?.data;
       return typeof data === "string" && data.length > 100 && data.length <= MAX_B64 ? data : null;
     }
-    async function locate(selector) {
+    async function locate(selector, to = "") {
       let rect = null;
       for (let i = 0; i < READY_TRIES; i++) {
-        rect = (await chrome.scripting.executeScript({ target: { tabId }, func: cardRect, args: [selector] }))[0]?.result ?? null;
+        rect = (await chrome.scripting.executeScript({ target: { tabId }, func: cardRect, args: [selector, to] }))[0]?.result ?? null;
         if (!rect || rect.ready) break;
         await sleep2(1e3);
       }
@@ -2065,7 +2075,7 @@ product products print pdf qr media store stores package packages delivery deliv
     }
     return {
       /** Base64 JPEG of the card (the element `selector` names, else the visible page), or null. */
-      async shoot(selector) {
+      async shoot(selector, to) {
         if (off) return null;
         try {
           if (!attached) {
@@ -2073,12 +2083,12 @@ product products print pdf qr media store stores package packages delivery deliv
             attached = true;
             chrome.debugger.onDetach.addListener(onDetach);
           }
-          let rect = await locate(selector);
+          let rect = await locate(selector, to);
           if (!warmed) {
             warmed = true;
             if (!bringForward && await capture(rect) === "timeout") bringForward = true;
             await sleep2(WARM_MS);
-            rect = await locate(selector);
+            rect = await locate(selector, to);
           }
           if (!bringForward) {
             const shot2 = await capture(rect);
@@ -2849,7 +2859,8 @@ product products print pdf qr media store stores package packages delivery deliv
   };
 
   // src/lib/plan2.ts
-  var INTERPRETER_VERSION = 4;
+  var INTERPRETER_VERSION = 5;
+  var SHOW_FOLLOW_SHOOT_INTERPRETER = 5;
   var STEP_NAMES = [
     "open",
     "navigate",
@@ -2871,9 +2882,10 @@ product products print pdf qr media store stores package packages delivery deliv
     "stop",
     "post",
     "fail",
-    "pause"
+    "pause",
+    "shoot"
   ];
-  var CAPABILITIES = ["debugger", "downloads", "allFrames", "pageWindow"];
+  var CAPABILITIES = ["debugger", "downloads", "allFrames", "pageWindow", "showPage", "followTab"];
   var PLAN2_CAPS = {
     steps: 800,
     each: 200,
@@ -2891,6 +2903,7 @@ product products print pdf qr media store stores package packages delivery deliv
     /** The JSON body of a fetch step. */
     fetchBody: 64 * 1024
   };
+  var SHOW_WAIT_MAX_MS = 6e5;
   var DEFAULT_IMAGE_BYTES = 5 * 1024 * 1024;
   var ENDPOINT_PREFIX = "/api/extension/";
   var ENDPOINT_ALIASES = { result: "plan-result" };
@@ -2946,6 +2959,10 @@ product products print pdf qr media store stores package packages delivery deliv
     }
     t = t.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_/.=&?:;,{}[\]"'%]+/g, " ");
     return new RegExp(denySource(extra), "i").test(t);
+  }
+  var CLICK_DENY_WORDS = ["redeem", "apply to your balance", "apply to balance"];
+  function clickDenySource(extra = []) {
+    return denySource([...CLICK_DENY_WORDS, ...extra]);
   }
   var HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
   var LOCAL_SUFFIX = /\.(local|localhost|internal|lan|home|home\.arpa|corp|intranet)$/;
@@ -3310,16 +3327,32 @@ product products print pdf qr media store stores package packages delivery deliv
         urlTpl(raw.url, `${w}.url`, ctx);
         return;
       case "wait":
-        onlyKeys(raw, ["id", "do", "until", "timeoutMs", "pollMs", "optional", "else"], w);
+        onlyKeys(raw, ["id", "do", "until", "timeoutMs", "pollMs", "optional", "show", "showAfterMs", "else"], w);
         cond(raw.until, `${w}.until`, ctx);
         optional();
-        if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 100, 3e5);
+        if ("show" in raw) {
+          bool(raw.show, `${w}.show`);
+          ctx.v5.add("wait.show");
+        }
+        if ("showAfterMs" in raw) {
+          if (raw.show !== true) bad(`${w}.showAfterMs needs show: true`);
+          int(raw.showAfterMs, `${w}.showAfterMs`, 0, 12e4);
+        }
+        if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 100, raw.show === true ? SHOW_WAIT_MAX_MS : 3e5);
         if ("pollMs" in raw) int(raw.pollMs, `${w}.pollMs`, 100, 3e4);
         elseCode();
         return;
       case "click":
-        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "allFrames", "delayMs", "optional", "else"], w);
-        if (!("selector" in raw || "clickable" in raw || "orText" in raw)) bad(`${w} needs selector, clickable or orText`);
+        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "text", "follow", "allFrames", "delayMs", "optional", "else"], w);
+        if (!("selector" in raw || "clickable" in raw || "orText" in raw || "text" in raw)) bad(`${w} needs selector, clickable, orText or text`);
+        if ("text" in raw) {
+          rx(raw.text, `${w}.text`);
+          ctx.v5.add("click.text");
+        }
+        if ("follow" in raw) {
+          bool(raw.follow, `${w}.follow`);
+          ctx.v5.add("click.follow");
+        }
         if ("selector" in raw) str(raw.selector, `${w}.selector`);
         if ("clickable" in raw) str(raw.clickable, `${w}.clickable`);
         if ("orText" in raw) rx(raw.orText, `${w}.orText`);
@@ -3497,6 +3530,27 @@ product products print pdf qr media store stores package packages delivery deliv
         onlyKeys(raw, ["id", "do", "code"], w);
         code(raw.code, `${w}.code`);
         return;
+      case "shoot": {
+        onlyKeys(raw, ["id", "do", "selector", "to", "maxBytes", "optional", "into", "else"], w);
+        ctx.v5.add("shoot");
+        if ("selector" in raw) str(raw.selector, `${w}.selector`);
+        if ("to" in raw) {
+          if (!Array.isArray(raw.to) || !raw.to.length || raw.to.length > 4) bad(`${w}.to must be 1..4 ends`);
+          for (const [i, e] of raw.to.entries()) {
+            if (!isObj(e)) return bad(`${w}.to[${i}] must be an object`);
+            onlyKeys(e, ["selector", "label", "text"], `${w}.to[${i}]`);
+            if (Object.keys(e).length !== 1) bad(`${w}.to[${i}] needs exactly one of selector, label, text`);
+            if ("selector" in e) str(e.selector, `${w}.to[${i}].selector`);
+            if ("label" in e) str(e.label, `${w}.to[${i}].label`, 200);
+            if ("text" in e) tpl(e.text, `${w}.to[${i}].text`, ctx, false, 200);
+          }
+        }
+        if ("maxBytes" in raw) int(raw.maxBytes, `${w}.maxBytes`, 1, PLAN2_CAPS.fileBytes);
+        optional();
+        elseCode();
+        into();
+        return;
+      }
       case "pause": {
         onlyKeys(raw, ["id", "do", "minMs", "maxMs"], w);
         int(raw.minMs, `${w}.minMs`, 0, 6e4);
@@ -3618,8 +3672,11 @@ product products print pdf qr media store stores package packages delivery deliv
       for (const k of ["steps", "runMs", "tabs"]) if (k in l) int(l[k], `limits.${k}`, 1, PLAN2_CAPS[k]);
     }
     if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
-    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0, posts: /* @__PURE__ */ new Set() };
+    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0, posts: /* @__PURE__ */ new Set(), v5: /* @__PURE__ */ new Set() };
     for (const s of raw.steps) step(s, ctx, { each: 0, loop: 0 });
+    if (ctx.v5.size && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= SHOW_FOLLOW_SHOOT_INTERPRETER)) {
+      bad(`${[...ctx.v5].join(", ")} need minInterpreter ${SHOW_FOLLOW_SHOOT_INTERPRETER} or higher`);
+    }
     const named = [...ctx.posts].find((e) => !LEGACY_ENDPOINTS.includes(e));
     if (named && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= NAMED_ENDPOINTS_INTERPRETER)) bad(`a post to "${named}" needs minInterpreter ${NAMED_ENDPOINTS_INTERPRETER} or higher`);
   }
@@ -4948,6 +5005,10 @@ product products print pdf qr media store stores package packages delivery deliv
       const re = rx3(spec.orText);
       if (re) el = all.find((e) => re.test(label(e))) ?? null;
     }
+    if (!el && spec.text) {
+      const re = rx3(spec.text);
+      if (re) el = qa('button, a, [role="button"], div, span').find((e) => e.children.length === 0 && re.test((e.textContent || "").trim())) ?? null;
+    }
     if (!el || el.disabled) return { status: "none" };
     if (!denyRe) return { status: "denied" };
     const bad3 = (e) => {
@@ -5209,6 +5270,47 @@ product products print pdf qr media store stores package packages delivery deliv
     const m = /^data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/.exec(src);
     if (m) return { b64: m[1] };
     return /^https:\/\//.test(src) ? { url: src } : null;
+  }
+  function p2MarkEnd(start, ends, hosts) {
+    if (!hosts.includes((location.hostname ?? "").toLowerCase())) return "no-start";
+    for (const e of Array.from(document.querySelectorAll("[data-rt-end]"))) e.removeAttribute("data-rt-end");
+    try {
+      if (!document.querySelector(start)) return "no-start";
+    } catch {
+      return "no-start";
+    }
+    if (!ends.length) return "ok";
+    const norm = (t) => t.replace(/\s+/g, "");
+    const leaves = () => Array.from(document.body.querySelectorAll("*")).filter((e) => !e.children.length);
+    let best = null;
+    const consider = (el) => {
+      if (el && (!best || el.getBoundingClientRect().bottom > best.getBoundingClientRect().bottom)) best = el;
+    };
+    for (const e of ends) {
+      if (e.selector !== void 0) {
+        try {
+          consider(document.querySelector(e.selector));
+        } catch {
+        }
+      } else if (e.text !== void 0) {
+        const want = norm(e.text);
+        if (want) {
+          for (const el of leaves()) if (norm(el.textContent || "") === want) consider(el);
+        }
+      } else if (e.label !== void 0) {
+        const want = e.label.trim().toLowerCase();
+        for (const el of leaves()) {
+          const t = (el.textContent || "").trim();
+          if (!want || !t.toLowerCase().startsWith(want)) continue;
+          const parent = el.parentElement;
+          const pt = (parent?.innerText || "").trim();
+          consider(t.length <= want.length + 2 && parent && parent !== document.body && pt.length > t.length && pt.length < 400 ? parent : el);
+        }
+      }
+    }
+    if (!best) return "no-end";
+    best.setAttribute("data-rt-end", "1");
+    return "ok";
   }
 
   // src/lib/plan2Net.ts
@@ -5489,12 +5591,16 @@ product products print pdf qr media store stores package packages delivery deliv
     const opened = /* @__PURE__ */ new Set();
     const windows = /* @__PURE__ */ new Map();
     const record = () => rememberPages(PAGES_KEY, [...opened].map((tabId) => ({ tabId, windowId: windows.get(tabId) })));
+    const spawned = [];
     const onTab = (t) => {
       if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) {
         opened.add(t.id);
+        spawned.push({ id: t.id, opener: t.openerTabId, at: Date.now() });
         void record();
       }
     };
+    const cams = /* @__PURE__ */ new Map();
+    const shown = /* @__PURE__ */ new Map();
     try {
       chrome.tabs.onCreated?.addListener(onTab);
     } catch {
@@ -5528,6 +5634,45 @@ product products print pdf qr media store stores package packages delivery deliv
         }
       },
       tabCount: () => opened.size,
+      async show(tab) {
+        try {
+          const t = await chrome.tabs.get(tab);
+          const win = await chrome.windows.get(t.windowId).catch(() => null);
+          await bringToFront(tab, windows.get(tab) ?? t.windowId);
+          shown.set(tab, { windowId: t.windowId, wasMinimized: win?.state === "minimized" });
+          await chrome.action?.setBadgeText?.({ text: "!" }).catch(() => {
+          });
+        } catch {
+        }
+      },
+      async hide(tab) {
+        const s = shown.get(tab);
+        shown.delete(tab);
+        await chrome.action?.setBadgeText?.({ text: "" }).catch(() => {
+        });
+        if (s?.wasMinimized) await chrome.windows.update(s.windowId, { state: "minimized" }).catch(() => {
+        });
+      },
+      async followTab(opener, since, waitMs2) {
+        for (const end = Date.now() + waitMs2; ; await new Promise((r) => setTimeout(r, 250))) {
+          const hit = spawned.find((s) => s.opener === opener && s.at >= since && opened.has(s.id));
+          if (hit) return hit.id;
+          if (Date.now() >= end) return null;
+        }
+      },
+      async shoot(tab, spec) {
+        const marked = await one(tab, p2MarkEnd, [spec.selector, spec.to]);
+        if (marked !== "ok") return marked === "no-end" ? "no-end" : null;
+        let cam = cams.get(tab);
+        if (!cam) {
+          cam = cardCamera(tab);
+          cams.set(tab, cam);
+        }
+        const b64 = await cam.shoot(spec.selector, spec.to.length ? "[data-rt-end]" : void 0);
+        await one(tab, p2MarkEnd, [spec.selector, []]).catch(() => {
+        });
+        return b64 ? { b64 } : null;
+      },
       async probe(tab, cond3, allFrames) {
         return (await run(tab, p2Probe, [cond3], allFrames)).some(Boolean);
       },
@@ -5596,6 +5741,10 @@ product products print pdf qr media store stores package packages delivery deliv
           chrome.tabs.onCreated?.removeListener(onTab);
         } catch {
         }
+        for (const cam of cams.values()) await cam.close().catch(() => {
+        });
+        cams.clear();
+        for (const id of [...shown.keys()]) await this.hide?.(id);
         for (const id of opened) {
           await detachRealClick(id);
           await closePageWindow({ tabId: id, windowId: windows.get(id) });
@@ -5622,7 +5771,7 @@ product products print pdf qr media store stores package packages delivery deliv
   }
   async function runPlan2(name2, plan, version, driver, rawInputs, opts = {}) {
     const lim = effectiveLimits2(plan);
-    const deny = denySource(plan.deny);
+    const deny = clickDenySource(plan.deny);
     const vars = { ...rawInputs };
     const origin = {};
     const inputNames = new Set(Object.keys(plan.inputs));
@@ -5724,14 +5873,27 @@ product products print pdf qr media store stores package packages delivery deliv
         case "wait": {
           const timeout = step3.timeoutMs ?? 4e4;
           const poll = step3.pollMs ?? 1500;
-          const until = driver.now() + timeout;
-          while (true) {
-            await driver.sleep(poll);
-            try {
-              if (await evalCond(step3.until)) return "next";
-            } catch {
+          const t0 = driver.now();
+          const until = t0 + timeout;
+          const showAt = t0 + (step3.showAfterMs ?? 2e4);
+          let shown = false;
+          try {
+            while (true) {
+              await driver.sleep(poll);
+              try {
+                if (await evalCond(step3.until)) return "next";
+              } catch {
+              }
+              if (driver.now() >= until) return step3.optional === true ? "next" : fail(step3, elseCode(step3, "wait-timeout"));
+              if (step3.show === true && !shown && driver.now() >= showAt && tab != null) {
+                shown = true;
+                await driver.show?.(tab).catch(() => {
+                });
+              }
             }
-            if (driver.now() >= until) return step3.optional === true ? "next" : fail(step3, elseCode(step3, "wait-timeout"));
+          } finally {
+            if (shown && tab != null) await driver.hide?.(tab).catch(() => {
+            });
           }
         }
         case "pause": {
@@ -5740,8 +5902,19 @@ product products print pdf qr media store stores package packages delivery deliv
         }
         case "click": {
           if (step3.delayMs) await driver.sleep(step3.delayMs);
-          const r = await driver.click(need(), { selector: step3.selector, clickable: step3.clickable, orText: step3.orText, allFrames: step3.allFrames }, deny);
-          if (r === "ok") return "next";
+          const since = driver.now();
+          const from = need();
+          const r = await driver.click(from, { selector: step3.selector, clickable: step3.clickable, orText: step3.orText, text: step3.text, allFrames: step3.allFrames }, deny);
+          if (r === "ok") {
+            if (step3.follow === true && driver.followTab) {
+              const next = await driver.followTab(from, since, 6e3).catch(() => null);
+              if (next != null) {
+                tab = next;
+                tabs2++;
+              }
+            }
+            return "next";
+          }
           if (r === "denied") return fail(step3, "click-denied", "the control is on the deny list");
           return miss("click-not-found", "no matching control");
         }
@@ -5789,6 +5962,29 @@ product products print pdf qr media store stores package packages delivery deliv
           const f = await fileFrom(step3, b64, max);
           if (f === "missing") return miss("image-not-found", "image could not be fetched");
           if (f === "bad") return miss("image-invalid", "image failed the type or size check");
+          if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
+          files[step3.into] = f;
+          vars[step3.into] = { file: step3.into, format: f.format, bytes: b64Bytes(f.b64) };
+          return "next";
+        }
+        case "shoot": {
+          const max = Math.min(step3.maxBytes ?? DEFAULT_IMAGE_BYTES, PLAN2_CAPS.fileBytes);
+          const to = [];
+          for (const e of step3.to ?? []) {
+            if (e.text === void 0) {
+              to.push(e);
+              continue;
+            }
+            const t = text(e.text);
+            if (t == null) return fail(step3, "bad-value", "an end value did not resolve");
+            to.push({ text: t });
+          }
+          if (!driver.shoot) return miss("shoot-unavailable", "this driver cannot take a photo");
+          const got = await driver.shoot(need(), { selector: step3.selector ?? "body", to });
+          if (got === "no-end") return miss("shoot-end-not-found", "no element to end the photo at");
+          if (!got) return miss("shoot-failed", "the photo could not be taken");
+          const f = await fileFrom({ ...step3, formats: ["jpg"] }, got.b64, max);
+          if (typeof f === "string") return miss("shoot-invalid", "the photo failed the type or size check");
           if (inputNames.has(step3.into)) return fail(step3, "name-clash", "a step may not write an input name");
           files[step3.into] = f;
           vars[step3.into] = { file: step3.into, format: f.format, bytes: b64Bytes(f.b64) };

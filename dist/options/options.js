@@ -1347,16 +1347,32 @@
         urlTpl(raw.url, `${w}.url`, ctx);
         return;
       case "wait":
-        onlyKeys(raw, ["id", "do", "until", "timeoutMs", "pollMs", "optional", "else"], w);
+        onlyKeys(raw, ["id", "do", "until", "timeoutMs", "pollMs", "optional", "show", "showAfterMs", "else"], w);
         cond(raw.until, `${w}.until`, ctx);
         optional();
-        if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 100, 3e5);
+        if ("show" in raw) {
+          bool(raw.show, `${w}.show`);
+          ctx.v5.add("wait.show");
+        }
+        if ("showAfterMs" in raw) {
+          if (raw.show !== true) bad(`${w}.showAfterMs needs show: true`);
+          int(raw.showAfterMs, `${w}.showAfterMs`, 0, 12e4);
+        }
+        if ("timeoutMs" in raw) int(raw.timeoutMs, `${w}.timeoutMs`, 100, raw.show === true ? SHOW_WAIT_MAX_MS : 3e5);
         if ("pollMs" in raw) int(raw.pollMs, `${w}.pollMs`, 100, 3e4);
         elseCode();
         return;
       case "click":
-        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "allFrames", "delayMs", "optional", "else"], w);
-        if (!("selector" in raw || "clickable" in raw || "orText" in raw)) bad(`${w} needs selector, clickable or orText`);
+        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "text", "follow", "allFrames", "delayMs", "optional", "else"], w);
+        if (!("selector" in raw || "clickable" in raw || "orText" in raw || "text" in raw)) bad(`${w} needs selector, clickable, orText or text`);
+        if ("text" in raw) {
+          rx(raw.text, `${w}.text`);
+          ctx.v5.add("click.text");
+        }
+        if ("follow" in raw) {
+          bool(raw.follow, `${w}.follow`);
+          ctx.v5.add("click.follow");
+        }
         if ("selector" in raw) str(raw.selector, `${w}.selector`);
         if ("clickable" in raw) str(raw.clickable, `${w}.clickable`);
         if ("orText" in raw) rx(raw.orText, `${w}.orText`);
@@ -1534,6 +1550,27 @@
         onlyKeys(raw, ["id", "do", "code"], w);
         code(raw.code, `${w}.code`);
         return;
+      case "shoot": {
+        onlyKeys(raw, ["id", "do", "selector", "to", "maxBytes", "optional", "into", "else"], w);
+        ctx.v5.add("shoot");
+        if ("selector" in raw) str(raw.selector, `${w}.selector`);
+        if ("to" in raw) {
+          if (!Array.isArray(raw.to) || !raw.to.length || raw.to.length > 4) bad(`${w}.to must be 1..4 ends`);
+          for (const [i, e] of raw.to.entries()) {
+            if (!isObj(e)) return bad(`${w}.to[${i}] must be an object`);
+            onlyKeys(e, ["selector", "label", "text"], `${w}.to[${i}]`);
+            if (Object.keys(e).length !== 1) bad(`${w}.to[${i}] needs exactly one of selector, label, text`);
+            if ("selector" in e) str(e.selector, `${w}.to[${i}].selector`);
+            if ("label" in e) str(e.label, `${w}.to[${i}].label`, 200);
+            if ("text" in e) tpl(e.text, `${w}.to[${i}].text`, ctx, false, 200);
+          }
+        }
+        if ("maxBytes" in raw) int(raw.maxBytes, `${w}.maxBytes`, 1, PLAN2_CAPS.fileBytes);
+        optional();
+        elseCode();
+        into();
+        return;
+      }
       case "pause": {
         onlyKeys(raw, ["id", "do", "minMs", "maxMs"], w);
         int(raw.minMs, `${w}.minMs`, 0, 6e4);
@@ -1655,8 +1692,11 @@
       for (const k of ["steps", "runMs", "tabs"]) if (k in l) int(l[k], `limits.${k}`, 1, PLAN2_CAPS[k]);
     }
     if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
-    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0, posts: /* @__PURE__ */ new Set() };
+    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0, posts: /* @__PURE__ */ new Set(), v5: /* @__PURE__ */ new Set() };
     for (const s of raw.steps) step(s, ctx, { each: 0, loop: 0 });
+    if (ctx.v5.size && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= SHOW_FOLLOW_SHOOT_INTERPRETER)) {
+      bad(`${[...ctx.v5].join(", ")} need minInterpreter ${SHOW_FOLLOW_SHOOT_INTERPRETER} or higher`);
+    }
     const named = [...ctx.posts].find((e) => !LEGACY_ENDPOINTS.includes(e));
     if (named && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= NAMED_ENDPOINTS_INTERPRETER)) bad(`a post to "${named}" needs minInterpreter ${NAMED_ENDPOINTS_INTERPRETER} or higher`);
   }
@@ -1669,12 +1709,13 @@
       return { ok: false, reason: "plan could not be checked" };
     }
   }
-  var import_browser_polyfill_min7, INTERPRETER_VERSION, STEP_NAMES, CAPABILITIES, PLAN2_CAPS, DEFAULT_IMAGE_BYTES, ENDPOINT_PREFIX, ENDPOINT_ALIASES, ENDPOINT_DENY, ENDPOINT_NAME_RE, LEGACY_ENDPOINTS, NAMED_ENDPOINTS_INTERPRETER, HOST_RE, LOCAL_SUFFIX, HOST_DENY_SUFFIXES, HOST_DENY_LABELS, HOST_DENY_WORDS, REF_RE, Bad, bad, MAX_STR, MAX_RX, ID_RE, NAME_RE2, CODE_RE, ATTRS, KEYS, FORMATS;
+  var import_browser_polyfill_min7, INTERPRETER_VERSION, SHOW_FOLLOW_SHOOT_INTERPRETER, STEP_NAMES, CAPABILITIES, PLAN2_CAPS, SHOW_WAIT_MAX_MS, DEFAULT_IMAGE_BYTES, ENDPOINT_PREFIX, ENDPOINT_ALIASES, ENDPOINT_DENY, ENDPOINT_NAME_RE, LEGACY_ENDPOINTS, NAMED_ENDPOINTS_INTERPRETER, HOST_RE, LOCAL_SUFFIX, HOST_DENY_SUFFIXES, HOST_DENY_LABELS, HOST_DENY_WORDS, REF_RE, Bad, bad, MAX_STR, MAX_RX, ID_RE, NAME_RE2, CODE_RE, ATTRS, KEYS, FORMATS;
   var init_plan2 = __esm({
     "src/lib/plan2.ts"() {
       "use strict";
       import_browser_polyfill_min7 = __toESM(require_browser_polyfill_min(), 1);
-      INTERPRETER_VERSION = 4;
+      INTERPRETER_VERSION = 5;
+      SHOW_FOLLOW_SHOOT_INTERPRETER = 5;
       STEP_NAMES = [
         "open",
         "navigate",
@@ -1696,9 +1737,10 @@
         "stop",
         "post",
         "fail",
-        "pause"
+        "pause",
+        "shoot"
       ];
-      CAPABILITIES = ["debugger", "downloads", "allFrames", "pageWindow"];
+      CAPABILITIES = ["debugger", "downloads", "allFrames", "pageWindow", "showPage", "followTab"];
       PLAN2_CAPS = {
         steps: 800,
         each: 200,
@@ -1716,6 +1758,7 @@
         /** The JSON body of a fetch step. */
         fetchBody: 64 * 1024
       };
+      SHOW_WAIT_MAX_MS = 6e5;
       DEFAULT_IMAGE_BYTES = 5 * 1024 * 1024;
       ENDPOINT_PREFIX = "/api/extension/";
       ENDPOINT_ALIASES = { result: "plan-result" };
