@@ -28,8 +28,15 @@ function post(path: string, body: unknown): Promise<void> {
     .then(() => {}, () => {});
 }
 
+// The last notify for this source: a clear waits for it, so a slow notify cannot land after its clear and leave a stale pending.
+let lastNotify: Promise<void> = Promise.resolve();
+
 /** Never rejects. Callers do not await it. */
-export async function notifyAttention(tabId: number): Promise<void> {
+export function notifyAttention(tabId: number): Promise<void> {
+  return (lastNotify = send(tabId));
+}
+
+async function send(tabId: number): Promise<void> {
   try {
     const tab = await chrome.tabs.get(tabId);
     const host = new URL(tab.url ?? '').hostname.toLowerCase();
@@ -41,5 +48,5 @@ export async function notifyAttention(tabId: number): Promise<void> {
 
 /** Never rejects. */
 export function clearAttention(): Promise<void> {
-  return post('/attention/clear', { source: SOURCE });
+  return lastNotify.then(() => post('/attention/clear', { source: SOURCE }));
 }

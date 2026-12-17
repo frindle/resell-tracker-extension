@@ -7,9 +7,9 @@ import { notifyAttention } from './attention.ts';
 export async function bringToFront(tabId: number, ownWindowId?: number): Promise<void> {
   const t = await chrome.tabs.update(tabId, { active: true });
   if (t?.windowId == null) return;
-  void notifyAttention(tabId); // phone notice via Clamshell; not awaited, never fails the run
   let own = ownWindowId != null && ownWindowId === t.windowId;
   // An adopted or portal tab has no recorded window; it still sits in a minimized one when it opened from a run tab.
   if (!own) own = (await chrome.windows.get(t.windowId).catch(() => null))?.state === 'minimized';
   await chrome.windows.update(t.windowId, own ? { focused: true, state: 'normal' } : { focused: true }).catch(() => {});
+  void notifyAttention(tabId); // after the window is restored and focused, so Clamshell sees the right one; not awaited, never fails the run
 }

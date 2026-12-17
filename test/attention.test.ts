@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { notifyAttention, clearAttention } from '../src/background/attention.ts';
+import { bringToFront } from '../src/background/tabFront.ts';
 
 function stub(rect: unknown, fetchImpl: (u: string, o: any) => Promise<unknown>) {
   (globalThis as any).chrome = {
@@ -37,4 +38,27 @@ test('a rejected fetch does not throw', async () => {
   stub(null, async () => { throw new Error('ECONNREFUSED'); });
   await notifyAttention(7);
   await clearAttention();
+});
+
+test('clear waits for a slow notify, so it always lands after it', async () => {
+  const order: string[] = [];
+  stub(null, async (u) => { order.push(u.endsWith('/clear') ? 'clear' : 'notify'); return {}; });
+  (globalThis as any).chrome.tabs.get = async () => { await new Promise(r => setTimeout(r, 30)); return { id: 7, url: 'https://a.example.com/x' }; };
+  void notifyAttention(7);
+  await clearAttention();
+  assert.deepEqual(order, ['notify', 'clear']);
+});
+
+test('bringToFront posts only after the window is restored and focused', async () => {
+  const order: string[] = [];
+  const g = globalThis as any;
+  g.chrome = {
+    tabs: { update: async () => ({ id: 7, windowId: 3 }), get: async () => ({ id: 7, url: 'https://a.example.com/x' }) },
+    windows: { update: async () => { await new Promise(r => setTimeout(r, 10)); order.push('window'); return {}; }, get: async () => ({ state: 'minimized' }) },
+    scripting: { executeScript: async () => [{ result: { x: 1, y: 2, w: 3, h: 4 } }] },
+  };
+  g.fetch = async (_u: string, o: any) => { order.push(JSON.parse(o.body).rect ? 'post+rect' : 'post'); return {}; };
+  await bringToFront(7, 3);
+  await clearAttention(); // settles after the notify
+  assert.deepEqual(order.slice(0, 2), ['window', 'post+rect']);
 });
