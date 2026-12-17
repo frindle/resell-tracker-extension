@@ -10,6 +10,7 @@ import { printPagePdf } from './pagePdf';
 import { asPage, closePageWindow, forgetPages, openPageWindow, recalledPages, rememberPages, type OpenPage } from './pageWindow';
 import { planRunHeld } from '../lib/planGate';
 import { bringToFront } from './tabFront';
+import { clearAttention } from './attention.ts';
 import { cardCamera } from './egiftShot';
 
 const KEEPALIVE_MS = 20_000;
@@ -82,6 +83,7 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
     async hide(tab) {
       const s = shown.get(tab);
       shown.delete(tab);
+      void clearAttention();
       await chrome.action?.setBadgeText?.({ text: '' }).catch(() => {});
       // Only a window this run un-minimized goes back; a window the owner already had open stays as it is.
       if (s?.wasMinimized) await chrome.windows.update(s.windowId, { state: 'minimized' }).catch(() => {});

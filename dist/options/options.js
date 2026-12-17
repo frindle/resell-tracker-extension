@@ -29,9 +29,9 @@
     mod
   ));
 
-  // node_modules/webextension-polyfill/dist/browser-polyfill.min.js
+  // ../resell-tracker/resell-tracker-extension/node_modules/webextension-polyfill/dist/browser-polyfill.min.js
   var require_browser_polyfill_min = __commonJS({
-    "node_modules/webextension-polyfill/dist/browser-polyfill.min.js"(exports, module) {
+    "../resell-tracker/resell-tracker-extension/node_modules/webextension-polyfill/dist/browser-polyfill.min.js"(exports, module) {
       (function(a, b) {
         if ("function" == typeof define && define.amd) define("webextension-polyfill", ["module"], b);
         else if ("undefined" != typeof exports) b(module);
@@ -243,7 +243,7 @@
     const pattern = hostPatternFor(trackerUrl);
     if (!pattern) return false;
     const origins = originsFor(trackerUrl).filter((o) => !o.includes("amazon.com"));
-    await chrome.permissions.request({ origins }).catch(() => false);
+    await chrome.permissions.request({ origins: [...origins, "http://127.0.0.1:5931/*"] }).catch(() => false);
     if (!await chrome.permissions.contains({ origins }).catch(() => false)) return false;
     await registerTrackerScript(pattern);
     return true;

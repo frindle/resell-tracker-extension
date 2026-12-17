@@ -18,6 +18,7 @@ import { clickNext, clickOpen, enterEmail, keepInTab, pageText, settings, type L
 import { cardCamera } from './egiftShot';
 import { realClickAt } from './realClick';
 import { bringToFront } from './tabFront';
+import { clearAttention } from './attention.ts';
 import { closePageWindow, openPageWindow, type OpenPage } from './pageWindow';
 
 const KEEPALIVE_MS = 20_000;
@@ -57,6 +58,7 @@ async function clickPage(tabId: number, func: (c: PageCfg, click?: boolean) => L
 async function waitFor(tabId: number, cfg: Settings, ok: (s: PageState) => boolean, keep: Set<number>, ownWindowId?: number, waitMs = cfg.waitMs): Promise<{ hit: PageState | null; last: PageState | null }> {
   const hold = botHold(waitMs, Date.now(), BOT_HOLD_MS);
   let last: PageState | null = null;
+  try {
   while (Date.now() < hold.deadline) {
     await sleep(cfg.pollMs);
     try {
@@ -67,6 +69,7 @@ async function waitFor(tabId: number, cfg: Settings, ok: (s: PageState) => boole
       if (hold.seen(!!s.botCheck, Date.now())) await bringToFront(tabId, ownWindowId).catch(() => {});
     } catch { /* still loading or navigating */ }
   }
+  } finally { if (hold.held) void clearAttention(); }
   if (last?.botCheck) keep.add(tabId);
   return { hit: null, last };
 }

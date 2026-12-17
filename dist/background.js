@@ -1588,7 +1588,7 @@ product products print pdf qr media store stores package packages delivery deliv
     const wall = blocked || looksBlocked(title);
     return `${item.carrier} timed out${title ? `, title '${title}'` : ", no title"}${wall ? " (looks like a bot/consent page)" : ""}`;
   }
-  async function readOne(item, ready, post, opts) {
+  async function readOne(item, ready, post2, opts) {
     const url = pageUrl(item);
     let page = {};
     try {
@@ -1602,7 +1602,7 @@ product products print pdf qr media store stores package packages delivery deliv
         await captureDiag(tabId);
         return { ok: false, reason: await timeoutReason(tabId, item, read2.blocked) };
       }
-      const r = await post({ carrier: item.carrier, trackingNumber: item.trackingNumber, url, text: read2.text });
+      const r = await post2({ carrier: item.carrier, trackingNumber: item.trackingNumber, url, text: read2.text });
       if (!r.ok) await captureDiag(tabId);
       return r.ok ? { ok: true } : { ok: false, reason: `${item.carrier} tracker answered ${r.status}` };
     } catch (e) {
@@ -1612,7 +1612,7 @@ product products print pdf qr media store stores package packages delivery deliv
       await closePage(page);
     }
   }
-  async function runCarrierItems(items, post, statusWords = DEFAULT_STATUS_WORDS, opts = {}) {
+  async function runCarrierItems(items, post2, statusWords = DEFAULT_STATUS_WORDS, opts = {}) {
     const ready = statusRegex([...statusWords.length ? statusWords : DEFAULT_STATUS_WORDS, ...RESULT_MARKERS]);
     if (running) return { ok: false, done: 0, failed: items.length, lastNote: "another carrier run is active" };
     running = true;
@@ -1629,7 +1629,7 @@ product products print pdf qr media store stores package packages delivery deliv
     try {
       for (let i = 0; i < items.length; i++) {
         if (i > 0) await sleep(gapMin + Math.random() * (gapMax - gapMin));
-        const r = await readOne(items[i], ready, post, read2);
+        const r = await readOne(items[i], ready, post2, read2);
         if (r.ok) done++;
         else {
           failed++;
@@ -2189,10 +2189,46 @@ product products print pdf qr media store stores package packages delivery deliv
     });
   }
 
+  // src/background/attention.ts
+  var BASE = "http://127.0.0.1:5931";
+  var SOURCE = "resell-tracker-extension";
+  function challengeRect() {
+    const sel = 'iframe[src*="hcaptcha"],iframe[src*="recaptcha"],iframe[src*="challenges.cloudflare.com"],iframe[src*="_Incapsula_Resource"],iframe[src*="captcha"],.cf-turnstile,.g-recaptcha,.h-captcha,#px-captcha';
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    return {
+      x: Math.round(window.screenX + r.left),
+      y: Math.round(window.screenY + (window.outerHeight - window.innerHeight) + r.top),
+      w: Math.round(r.width),
+      h: Math.round(r.height)
+    };
+  }
+  function post(path, body) {
+    return Promise.resolve().then(() => fetch(`${BASE}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(2e3) })).then(() => {
+    }, () => {
+    });
+  }
+  async function notifyAttention(tabId) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      const host = new URL(tab.url ?? "").hostname.toLowerCase();
+      if (!host) return;
+      const rect = (await chrome.scripting.executeScript({ target: { tabId }, func: challengeRect }).catch(() => null))?.[0]?.result ?? null;
+      await post("/attention", rect ? { source: SOURCE, host, rect } : { source: SOURCE, host });
+    } catch {
+    }
+  }
+  function clearAttention() {
+    return post("/attention/clear", { source: SOURCE });
+  }
+
   // src/background/tabFront.ts
   async function bringToFront(tabId, ownWindowId) {
     const t = await chrome.tabs.update(tabId, { active: true });
     if (t?.windowId == null) return;
+    void notifyAttention(tabId);
     let own = ownWindowId != null && ownWindowId === t.windowId;
     if (!own) own = (await chrome.windows.get(t.windowId).catch(() => null))?.state === "minimized";
     await chrome.windows.update(t.windowId, own ? { focused: true, state: "normal" } : { focused: true }).catch(() => {
@@ -2228,17 +2264,21 @@ product products print pdf qr media store stores package packages delivery deliv
   async function waitFor(tabId, cfg, ok, keep, ownWindowId, waitMs2 = cfg.waitMs) {
     const hold = botHold(waitMs2, Date.now(), BOT_HOLD_MS);
     let last2 = null;
-    while (Date.now() < hold.deadline) {
-      await sleep4(cfg.pollMs);
-      try {
-        const s = await read(tabId, cfg.page);
-        if (!s) continue;
-        last2 = s;
-        if (ok(s)) return { hit: s, last: last2 };
-        if (hold.seen(!!s.botCheck, Date.now())) await bringToFront(tabId, ownWindowId).catch(() => {
-        });
-      } catch {
+    try {
+      while (Date.now() < hold.deadline) {
+        await sleep4(cfg.pollMs);
+        try {
+          const s = await read(tabId, cfg.page);
+          if (!s) continue;
+          last2 = s;
+          if (ok(s)) return { hit: s, last: last2 };
+          if (hold.seen(!!s.botCheck, Date.now())) await bringToFront(tabId, ownWindowId).catch(() => {
+          });
+        } catch {
+        }
       }
+    } finally {
+      if (hold.held) void clearAttention();
     }
     if (last2?.botCheck) keep.add(tabId);
     return { hit: null, last: last2 };
@@ -4176,24 +4216,28 @@ product products print pdf qr media store stores package packages delivery deliv
       const hold = botHold(step3.timeoutMs ?? timing.waitMs, driver.now(), BOT_HOLD_MS);
       const tag = (m) => hold.held ? `${m} after botCheck` : m;
       let last2 = null;
-      while (driver.now() < hold.deadline) {
-        await driver.sleep(timing.pollMs);
-        try {
-          const r = await driver.probe(t, req);
-          if (!r) continue;
-          last2 = r;
-          if (step3.any) {
-            for (const [i, a] of step3.any.entries()) {
-              if (!holds(a.when, i, r)) continue;
-              if (a.opened) st.opened = a.opened;
-              return { flow: { go: a.go }, matched: tag(`any[${i}]:${kindOf(a.when)}`) };
-            }
-          } else if (step3.until && holds(step3.until, 0, r)) return { flow: "next", matched: tag(`until:${kindOf(step3.until)}`) };
-          if (r.alert && step3.alert) return { flow: failFlow(step3.alert, step3.id), matched: "alert" };
-          if (hold.seen(!!r.botCheck, driver.now())) await driver.showTab?.(t).catch(() => {
-          });
-        } catch {
+      try {
+        while (driver.now() < hold.deadline) {
+          await driver.sleep(timing.pollMs);
+          try {
+            const r = await driver.probe(t, req);
+            if (!r) continue;
+            last2 = r;
+            if (step3.any) {
+              for (const [i, a] of step3.any.entries()) {
+                if (!holds(a.when, i, r)) continue;
+                if (a.opened) st.opened = a.opened;
+                return { flow: { go: a.go }, matched: tag(`any[${i}]:${kindOf(a.when)}`) };
+              }
+            } else if (step3.until && holds(step3.until, 0, r)) return { flow: "next", matched: tag(`until:${kindOf(step3.until)}`) };
+            if (r.alert && step3.alert) return { flow: failFlow(step3.alert, step3.id), matched: "alert" };
+            if (hold.seen(!!r.botCheck, driver.now())) await driver.showTab?.(t).catch(() => {
+            });
+          } catch {
+          }
         }
+      } finally {
+        if (hold.held) driver.clearTab?.();
       }
       let code3 = iter === 0 && step3.timeoutFirst ? step3.timeoutFirst : step3.timeout;
       if (step3.timeoutAlt && last2 && last2.hits[altAt]) code3 = step3.timeoutAlt.code;
@@ -4716,6 +4760,9 @@ product products print pdf qr media store stores package packages delivery deliv
       // Own, adopted and portal tabs alike: bringToFront un-minimizes whichever window the tab sits in if it is minimized.
       async showTab(tab) {
         if (opened.has(tab) || await isPortalTab(tab)) await bringToFront(tab, windows.get(tab));
+      },
+      clearTab() {
+        void clearAttention();
       },
       keepOpen(tab) {
         if (opened.has(tab)) kept.add(tab);
@@ -5648,6 +5695,7 @@ product products print pdf qr media store stores package packages delivery deliv
       async hide(tab) {
         const s = shown.get(tab);
         shown.delete(tab);
+        void clearAttention();
         await chrome.action?.setBadgeText?.({ text: "" }).catch(() => {
         });
         if (s?.wasMinimized) await chrome.windows.update(s.windowId, { state: "minimized" }).catch(() => {
@@ -7619,11 +7667,11 @@ product products print pdf qr media store stores package packages delivery deliv
           continue;
         }
         try {
-          const post = async (body) => {
+          const post2 = async (body) => {
             const r = await fetch(`${base}/api/extension/carrier-page`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
             return { ok: r.ok, status: r.status };
           };
-          const out = await runCarrierItems(plan.items, post, plan.statusWords);
+          const out = await runCarrierItems(plan.items, post2, plan.statusWords);
           await patchCommand(base, cmd.id, out.ok ? "done" : "failed", headers, out.ok ? out.failed ? withDiag(out) : out : { ...out, error: `no page could be read (${out.failed}/${out.done + out.failed}): ${out.lastNote}`.slice(0, 200) });
         } catch (e) {
           await patchCommand(base, cmd.id, "failed", headers, { error: String(e) });

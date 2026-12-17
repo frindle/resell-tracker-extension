@@ -9,6 +9,7 @@ import { keepInTab } from '../lib/egiftPage';
 import { cardCamera } from './egiftShot';
 import { realClickAt } from './realClick';
 import { bringToFront } from './tabFront';
+import { clearAttention } from './attention.ts';
 import { closePageWindow, openPageWindow } from './pageWindow';
 
 const KEEPALIVE_MS = 20_000;
@@ -90,6 +91,7 @@ export function chromeDriver(base: string, headers: Record<string, string>, host
     async keepInTab(tab) { await run(tab, keepInTab, [], 'MAIN'); },
     // Own, adopted and portal tabs alike: bringToFront un-minimizes whichever window the tab sits in if it is minimized.
     async showTab(tab) { if (opened.has(tab) || await isPortalTab(tab)) await bringToFront(tab, windows.get(tab)); },
+    clearTab() { void clearAttention(); },
     keepOpen(tab) { if (opened.has(tab)) kept.add(tab); },
     async closeAll() {
       clearInterval(keep);
