@@ -28,6 +28,7 @@ import { classifyGroup, isBgCommitmentWrite } from '../lib/apiSpyMatch';
 import { localPairingStore, stepPairing } from '../lib/pairing';
 import { savePaired } from '../lib/storage';
 import { syncGroupLinkScripts } from '../lib/groupLinkScripts';
+import { maybeShowPicker, openGroupLink } from './groupDeal';
 
 const ICON_PATHS_CHROME = { 16: 'icons/icon16.png', 32: 'icons/icon32.png', 48: 'icons/icon48.png', 128: 'icons/icon128.png' };
 const ICON_PATH_FIREFOX = 'icons/icon.svg';
@@ -248,14 +249,9 @@ chrome.tabs.onRemoved.addListener(tabId => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  // A buying-group deal link was clicked; open its destination (the tracker's /go page, or a scrubbed link).
+  // A buying-group link was clicked: open the clean merchant page (deal) or the carrier's page (tracking rewrite).
   if (message.type === 'OPEN_GROUP_LINK') {
-    try {
-      const u = new URL(String(message.url));
-      if (sender.tab && (u.protocol === 'https:' || u.protocol === 'http:')) {
-        chrome.tabs.create({ url: u.toString(), active: !message.background, openerTabId: sender.tab.id, index: sender.tab.index + 1 });
-      }
-    } catch { /* ignore a bad url */ }
+    openGroupLink(message, sender).catch(() => {});
     return;
   }
 
@@ -673,6 +669,7 @@ function urlMatchesPattern(tabUrl: string, pattern: string): boolean {
 }
 
 chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  maybeShowPicker(tabId, info.status, tab.url).catch(() => {});
   if (!tab.url) return;
   // Inject at 'loading' to wrap fetch/XHR before page scripts fire; retry at 'complete' as fallback
   if (info.status !== 'loading' && info.status !== 'complete') return;

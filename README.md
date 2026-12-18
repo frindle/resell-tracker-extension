@@ -41,6 +41,12 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.0
+
+- **Group links go straight to the clean merchant page.** Deal links clicked on BFMR, BuyingGroup, Big Sky Buyers and Cash Out Kings are scrubbed locally and opened directly, no longer through the tracker's /go page. Shortened links (ftc.cash and similar) are resolved by the tracker when paired, and fall back to the original link if that fails.
+- **Tracking links are left alone.** AfterShip, carrier and tracking-site links are never scrubbed or sent to the tracker. An AfterShip link whose tracking number matches a UPS, USPS, FedEx or Amazon format opens that carrier's tracking page; any other is not touched.
+- **Portal picker on the merchant tab.** The tab opened from a group deal click shows a small overlay listing the tracker's portal rates for that merchant (best first, your ignored portals left out, with each rate's age). A portal with a saved store link opens it in the same tab; one without is shown as "no saved link". Dismiss with the close button. It never appears on tracking pages or on ordinary browsing. Needs the tracker's `rates` list on `/api/portal-rates/for-host`.
+
 ### 2.2.0
 
 - **Bot-check notice for Clamshell.** When a run pauses at a bot check and brings the tab forward, it tells the local Clamshell app (`POST http://127.0.0.1:5931/attention`, hostname only, plus the challenge area's screen rect when a known captcha element is on the page) so the owner gets a phone notice and solves it by hand, and clears it (`/attention/clear`) when the hold ends. Fire-and-forget with a 2-second timeout; no Clamshell, no effect. Nothing solves or gets around a check. The address is an optional host permission, requested together with tracker access on Connect (existing installs are not disabled; click Connect again to grant it).
