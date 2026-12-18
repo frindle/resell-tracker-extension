@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { scrubUrl } from '../src/lib/scrubLink.ts';
-import { GROUP_SITES, buildGoUrl, destinationFor, isOutboundDealLink, siteForHost, isGroupEnabled } from '../src/lib/groupLinks.ts';
+import { GROUP_SITES, dealDestination, isTrackingLink, trackingRewrite, isOutboundDealLink, siteForHost, isGroupEnabled } from '../src/lib/groupLinks.ts';
 
 const bfmr = GROUP_SITES[0];
 
@@ -41,8 +41,8 @@ test('apple and google store product links are intercepted', () => {
 test('same-site redirect wrapping a retailer URL is intercepted, original href kept', () => {
   const wrapped = 'https://www.bfmr.com/out?url=' + encodeURIComponent('https://www.bestbuy.com/site/x/1.p');
   assert.equal(isOutboundDealLink(wrapped, bfmr), true);
-  assert.equal(destinationFor(wrapped, 'bfmr', { trackerUrl: 'http://t.lan', extensionSecret: 's' }),
-    'http://t.lan/go?url=' + encodeURIComponent(wrapped) + '&src=bfmr');
+  assert.equal(dealDestination(wrapped).url,
+    'https://www.bestbuy.com/site/x/1.p');
 });
 
 test('same-site links with no dest, a same-site dest, or a non-http dest are left alone', () => {
@@ -58,16 +58,36 @@ test('siteForHost', () => {
   assert.equal(siteForHost('evilbfmr.com'), null);
 });
 
-test('buildGoUrl encodes the original href and source', () => {
-  assert.equal(buildGoUrl('http://t.lan:3000/', 'https://a.com/p?x=1&y=2', 'bg'),
-    'http://t.lan:3000/go?url=https%3A%2F%2Fa.com%2Fp%3Fx%3D1%26y%3D2&src=bg');
+test('tracking links are not deal links', () => {
+  for (const h of ['https://track.aftership.com/x', 'https://brand.aftership.com/ups/1Z', 'https://www.ups.com/track?tracknum=1', 'https://tools.usps.com/go/x',
+    'https://www.fedex.com/x', 'https://www.dhl.com/x', 'https://www.ontrac.com/x', 'https://t.17track.net/x', 'https://parcelsapp.com/x', 'https://x.narvar.com/x', 'https://route.com/x']) {
+    assert.equal(isTrackingLink(h), true, h);
+    assert.equal(isOutboundDealLink(h, bfmr), false, h);
+  }
+  assert.equal(isTrackingLink('https://www.bestbuy.com/x'), false);
+  assert.equal(isTrackingLink('https://notups.com/x'), false);
+  // wrapped in a same-site redirect it is still not a deal
+  assert.equal(isOutboundDealLink('https://www.bfmr.com/out?url=' + encodeURIComponent('https://track.aftership.com/x'), bfmr), false);
 });
 
-test('destinationFor uses /go when paired, a scrubbed link otherwise', () => {
-  const href = 'https://shop.example.com/p?utm_source=q&id=1';
-  assert.match(destinationFor(href, 'bfmr', { trackerUrl: 'http://t.lan', extensionSecret: 's' }), /^http:\/\/t\.lan\/go\?url=/);
-  assert.equal(destinationFor(href, 'bfmr', { trackerUrl: 'http://t.lan', extensionSecret: '' }), 'https://shop.example.com/p?id=1');
-  assert.equal(destinationFor(href, 'bfmr', {}), 'https://shop.example.com/p?id=1');
+test('AfterShip links with a readable number go to the carrier page, others are left alone', () => {
+  assert.equal(trackingRewrite('https://track.aftership.com/ups/1Z999AA10123456784'), 'https://www.ups.com/track?tracknum=1Z999AA10123456784');
+  assert.equal(trackingRewrite('https://brand.aftership.com/1Z999AA10123456784?x=1'), 'https://www.ups.com/track?tracknum=1Z999AA10123456784');
+  assert.equal(trackingRewrite('https://track.aftership.com/trackings?courier=usps&tracking-numbers=9400111899223197428490'),
+    'https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490');
+  assert.equal(trackingRewrite('https://track.aftership.com/fedex/961234567890123456789'), 'https://www.fedex.com/fedextrack/?trknbr=961234567890123456789');
+  assert.equal(trackingRewrite('https://track.aftership.com/TBA123456789012'), 'https://track.amazon.com/tracking/TBA123456789012');
+  assert.equal(trackingRewrite('https://track.aftership.com/dhl/abc'), null);
+  assert.equal(trackingRewrite('https://track.aftership.com/'), null);
+  assert.equal(trackingRewrite('https://www.ups.com/track?tracknum=1Z999AA10123456784'), null);
+  assert.equal(trackingRewrite('https://www.bestbuy.com/1Z999AA10123456784'), null);
+});
+
+test('dealDestination scrubs locally and flags shorteners for the tracker', () => {
+  assert.deepEqual(dealDestination('https://shop.example.com/p?utm_source=q&id=1'), { url: 'https://shop.example.com/p?id=1', resolve: false });
+  assert.deepEqual(dealDestination('https://ftc.cash/abc123'), { url: 'https://ftc.cash/abc123', resolve: true });
+  // a shortener that already carries its destination is unwrapped without the network
+  assert.equal(dealDestination('https://ftc.cash/go?url=' + encodeURIComponent('https://www.bestbuy.com/site/x/1.p?ranMID=1')).resolve, false);
 });
 
 test('sites default off', () => {

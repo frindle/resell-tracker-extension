@@ -76,12 +76,12 @@ product products print pdf qr media store stores package packages delivery deliv
   function shapeText(text, maxTokens = MAX_TOKENS) {
     const out = [];
     for (const raw of String(text ?? "").slice(0, MAX_READ).split(/\s+/)) {
-      const bare = raw.replace(/^[^\p{L}\p{N}$]+|[^\p{L}\p{N}]+$/gu, "");
-      if (!bare) continue;
+      const bare2 = raw.replace(/^[^\p{L}\p{N}$]+|[^\p{L}\p{N}]+$/gu, "");
+      if (!bare2) continue;
       let k;
-      if (/^[\p{N}$.,:/#-]+$/u.test(bare) && /\d/.test(bare)) k = bare.replace(/\d/g, "0");
-      else if (/\d/.test(bare) || bare.includes("@") || /^https?:/i.test(bare)) k = "<w>";
-      else k = UI_WORDS.has(bare.toLowerCase()) ? bare.toLowerCase() : "<w>";
+      if (/^[\p{N}$.,:/#-]+$/u.test(bare2) && /\d/.test(bare2)) k = bare2.replace(/\d/g, "0");
+      else if (/\d/.test(bare2) || bare2.includes("@") || /^https?:/i.test(bare2)) k = "<w>";
+      else k = UI_WORDS.has(bare2.toLowerCase()) ? bare2.toLowerCase() : "<w>";
       if (k === "<w>" && out[out.length - 1] === "<w>") out[out.length - 1] = "<w>+";
       else if (k === "<w>" && out[out.length - 1] === "<w>+") continue;
       else out.push(k);
@@ -2166,12 +2166,12 @@ product products print pdf qr media store stores package packages delivery deliv
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) return false;
     if (!await ensureAttached(tabId)) return false;
     const target = { tabId };
-    const send = (params) => chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", params);
+    const send2 = (params) => chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", params);
     try {
-      await send({ type: "mouseMoved", x, y, buttons: 0 });
-      await send({ type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+      await send2({ type: "mouseMoved", x, y, buttons: 0 });
+      await send2({ type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
       await sleep3(20);
-      await send({ type: "mouseReleased", x, y, button: "left", buttons: 1, clickCount: 1 });
+      await send2({ type: "mouseReleased", x, y, button: "left", buttons: 1, clickCount: 1 });
       scheduleDetach(tabId);
       return true;
     } catch {
@@ -2210,7 +2210,11 @@ product products print pdf qr media store stores package packages delivery deliv
     }, () => {
     });
   }
-  async function notifyAttention(tabId) {
+  var lastNotify = Promise.resolve();
+  function notifyAttention(tabId) {
+    return lastNotify = send(tabId);
+  }
+  async function send(tabId) {
     try {
       const tab = await chrome.tabs.get(tabId);
       const host = new URL(tab.url ?? "").hostname.toLowerCase();
@@ -2221,18 +2225,18 @@ product products print pdf qr media store stores package packages delivery deliv
     }
   }
   function clearAttention() {
-    return post("/attention/clear", { source: SOURCE });
+    return lastNotify.then(() => post("/attention/clear", { source: SOURCE }));
   }
 
   // src/background/tabFront.ts
   async function bringToFront(tabId, ownWindowId) {
     const t = await chrome.tabs.update(tabId, { active: true });
     if (t?.windowId == null) return;
-    void notifyAttention(tabId);
     let own = ownWindowId != null && ownWindowId === t.windowId;
     if (!own) own = (await chrome.windows.get(t.windowId).catch(() => null))?.state === "minimized";
     await chrome.windows.update(t.windowId, own ? { focused: true, state: "normal" } : { focused: true }).catch(() => {
     });
+    void notifyAttention(tabId);
   }
 
   // src/background/egiftRun.ts
@@ -6956,6 +6960,105 @@ product products print pdf qr media store stores package packages delivery deliv
   // src/background/index.ts
   init_storage();
 
+  // src/lib/scrubLink.ts
+  var TRACKING_PARAMS = /* @__PURE__ */ new Set([
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "tag",
+    "linkCode",
+    "camp",
+    "creative",
+    "creativeASIN",
+    "ascsubtag",
+    "linkId",
+    "wmlspartner",
+    "affp",
+    "veh",
+    "sourceid",
+    "adid",
+    "WT.mc_id",
+    "icmpid",
+    "cid",
+    "ranMID",
+    "ranEAID",
+    "ranSiteID",
+    "AID",
+    "PID",
+    "u1",
+    "ref",
+    "aff_id",
+    "affiliate_id",
+    "clickid",
+    "click_id",
+    "sid",
+    "vsid",
+    "cmpid",
+    "cmp",
+    "LSNSUBSITE",
+    "LSNPUBID"
+  ]);
+  var RETAIL_DOMAINS = /* @__PURE__ */ new Set([
+    "amazon.com",
+    "walmart.com",
+    "bestbuy.com",
+    "target.com",
+    "dell.com",
+    "costco.com",
+    "bhphotovideo.com",
+    "homedepot.com",
+    "lowes.com",
+    "staples.com",
+    "samsclub.com",
+    "bedbathandbeyond.com"
+  ]);
+  var DEST_PARAMS = ["url", "dest", "destination", "u", "r", "redirect", "to", "target", "link", "goto", "out"];
+  var bare = (host) => host.replace(/^www\./, "");
+  function extractDestParam(u) {
+    for (const p of DEST_PARAMS) {
+      const v = u.searchParams.get(p);
+      if (v && (v.startsWith("https://") || v.startsWith("http://"))) return v;
+    }
+    return null;
+  }
+  function cleanUrl(raw) {
+    let u;
+    try {
+      u = new URL(raw);
+    } catch {
+      return raw;
+    }
+    const host = bare(u.hostname);
+    if (host === "amazon.com" || host.endsWith(".amazon.com")) {
+      const m = u.pathname.match(/\/dp\/([A-Z0-9]{10})/i);
+      if (m) return `https://www.amazon.com/dp/${m[1]}`;
+    }
+    if (host === "walmart.com") return `https://www.walmart.com${u.pathname}`;
+    if (host === "bestbuy.com") return `https://www.bestbuy.com${u.pathname}`;
+    if (host === "target.com") return `https://www.target.com${u.pathname}`;
+    if (host === "dell.com" || host.endsWith(".dell.com")) return `https://www.dell.com${u.pathname}`;
+    for (const key of [...u.searchParams.keys()]) {
+      if (TRACKING_PARAMS.has(key) || key.toLowerCase().startsWith("utm_")) u.searchParams.delete(key);
+    }
+    return u.toString();
+  }
+  function scrubUrl(raw) {
+    let u;
+    try {
+      u = new URL(raw);
+    } catch {
+      return null;
+    }
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    if (RETAIL_DOMAINS.has(bare(u.hostname))) return cleanUrl(raw);
+    const dest = extractDestParam(u);
+    if (dest) return cleanUrl(dest);
+    return cleanUrl(raw);
+  }
+
   // src/lib/groupLinks.ts
   var GROUP_SITES = [
     { key: "bfmr", label: "BFMR", domain: "bfmr.com" },
@@ -6969,6 +7072,46 @@ product products print pdf qr media store stores package packages delivery deliv
   }
   function originsForGroup(site) {
     return [`https://*.${site.domain}/*`, `https://${site.domain}/*`];
+  }
+  function siteForHost(hostname) {
+    const h = hostname.toLowerCase();
+    return GROUP_SITES.find((s) => h === s.domain || h.endsWith("." + s.domain)) ?? null;
+  }
+  function hostIs(host, domain) {
+    return host === domain || host.endsWith("." + domain);
+  }
+  var TRACKING_DOMAINS = [
+    "aftership.com",
+    "ups.com",
+    "usps.com",
+    "fedex.com",
+    "dhl.com",
+    "ontrac.com",
+    "lasership.com",
+    "lso.com",
+    "17track.net",
+    "parcelsapp.com",
+    "narvar.com",
+    "route.com",
+    "parcelmonitor.com",
+    "track.amazon.com",
+    "pitneybowes.com",
+    "pkgtrack.com",
+    "ordertracking.com"
+  ];
+  function isTrackingHost(host) {
+    const h = host.toLowerCase();
+    return TRACKING_DOMAINS.some((d) => hostIs(h, d));
+  }
+  var SHORTLINK_HOSTS = /* @__PURE__ */ new Set(["ftc.cash", "amzn.to", "a.co", "bit.ly", "tinyurl.com"]);
+  function dealDestination(href) {
+    const url = scrubUrl(href) ?? href;
+    let host = "";
+    try {
+      host = new URL(url).hostname.toLowerCase();
+    } catch {
+    }
+    return { url, resolve: SHORTLINK_HOSTS.has(host) };
   }
 
   // src/lib/groupLinkScripts.ts
@@ -6992,6 +7135,166 @@ product products print pdf qr media store stores package packages delivery deliv
       }]).catch(() => {
       });
     }
+  }
+
+  // src/lib/portalPicker.ts
+  var GROUP_TABS_KEY = "groupDealTabs";
+  var GROUP_TAB_TTL_MS = 10 * 60 * 1e3;
+  function liveGroupTabs(tabs2, now) {
+    const out = {};
+    for (const [k, at] of Object.entries(tabs2 ?? {})) if (now - at < GROUP_TAB_TTL_MS) out[k] = at;
+    return out;
+  }
+  function pickerDue(markedAt, url, now, trackerHost) {
+    if (markedAt === void 0 || now - markedAt >= GROUP_TAB_TTL_MS || !url) return false;
+    let u;
+    try {
+      u = new URL(url);
+    } catch {
+      return false;
+    }
+    if (u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    return !isTrackingHost(h) && !siteForHost(h) && !(trackerHost && h === trackerHost.toLowerCase());
+  }
+  function rateAge(ratesAt, now) {
+    const t = typeof ratesAt === "string" ? Date.parse(ratesAt) : NaN;
+    if (isNaN(t)) return "age unknown";
+    const d = Math.floor((now - t) / 864e5);
+    return d <= 0 ? "today" : d === 1 ? "1 day old" : `${d} days old`;
+  }
+  var str3 = (v, max) => typeof v === "string" ? v.trim().slice(0, max) : typeof v === "number" ? String(v) : "";
+  function parsePickerData(body, now) {
+    const b = body && typeof body === "object" ? body : {};
+    if (!Array.isArray(b.rates)) return null;
+    const rows = [];
+    for (const r of b.rates.slice(0, 20)) {
+      const x = r && typeof r === "object" ? r : {};
+      const portal = str3(x.portal, 60), rate = str3(x.rate, 30);
+      if (!portal || !rate) continue;
+      let link = null;
+      try {
+        const u = new URL(String(x.clickUrl));
+        if (u.protocol === "https:" || u.protocol === "http:") link = u.toString();
+      } catch {
+      }
+      rows.push({ portal, rate, link, age: rateAge(x.ratesAt, now) });
+    }
+    return rows.length ? { merchant: str3(b.merchant, 80), rows } : null;
+  }
+
+  // src/lib/portalPickerPage.ts
+  function showPortalPicker(data) {
+    if (document.getElementById("rt-portal-picker")) return;
+    const host = document.createElement("div");
+    host.id = "rt-portal-picker";
+    host.style.cssText = "all:initial;position:fixed;top:12px;right:12px;z-index:2147483647;";
+    const root = host.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = ".box{font:13px/1.4 system-ui,sans-serif;color:#111;background:#fff;border:1px solid #bbb;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.25);width:300px;padding:10px}.top{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:6px}button{font:inherit;border:0;background:none;cursor:pointer;color:#555;font-size:16px}a,.na{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;text-decoration:none;color:#111}a:hover{background:#eef4ff}.na{color:#888}small{display:block;color:#777;font-size:11px}b{white-space:nowrap}";
+    const box = document.createElement("div");
+    box.className = "box";
+    const top = document.createElement("div");
+    top.className = "top";
+    const title = document.createElement("span");
+    title.textContent = "Portal rates" + (data.merchant ? " for " + data.merchant : "");
+    const close = document.createElement("button");
+    close.textContent = "\xD7";
+    close.title = "Dismiss";
+    close.addEventListener("click", () => host.remove());
+    top.append(title, close);
+    box.append(top);
+    for (const r of data.rows) {
+      const row = document.createElement(r.link ? "a" : "div");
+      if (r.link) row.href = r.link;
+      else row.className = "na";
+      const left = document.createElement("span");
+      left.textContent = r.portal;
+      const note = document.createElement("small");
+      note.textContent = (r.link ? "" : "no saved link \xB7 ") + r.age;
+      left.append(note);
+      const rate = document.createElement("b");
+      rate.textContent = r.rate;
+      row.append(left, rate);
+      box.append(row);
+    }
+    root.append(style, box);
+    document.documentElement.append(host);
+  }
+
+  // src/background/groupDeal.ts
+  init_storage();
+  function trackerBase(trackerUrl) {
+    const s = trackerUrl.trim().replace(/\/+$/, "");
+    return /^http:\/\/(localhost|\d)/i.test(s) ? s : s.replace(/^http:\/\//i, "https://");
+  }
+  async function trackerGet(path) {
+    const s = await getSettings();
+    if (!s.trackerUrl || !s.extensionSecret) return null;
+    const headers = { "X-Extension-Secret": s.extensionSecret };
+    if (s.userId) headers["X-Extension-User-Id"] = s.userId;
+    try {
+      const res = await fetch(`${trackerBase(s.trackerUrl)}${path}`, { headers, signal: AbortSignal.timeout(6e3) });
+      return res.ok ? await res.json() : null;
+    } catch {
+      return null;
+    }
+  }
+  async function resolved2(href, fallback) {
+    const body = await trackerGet(`/api/bfmr/resolve-link?url=${encodeURIComponent(href)}`);
+    try {
+      const u = new URL(String(body?.url));
+      if (u.protocol === "https:" || u.protocol === "http:") return u.toString();
+    } catch {
+    }
+    return fallback;
+  }
+  async function openGroupLink(msg, sender) {
+    const tab = sender.tab;
+    if (!tab) return;
+    let url;
+    try {
+      url = new URL(String(msg.url));
+    } catch {
+      return;
+    }
+    if (url.protocol !== "https:" && url.protocol !== "http:") return;
+    let target = url.toString();
+    if (msg.deal) {
+      const d = dealDestination(target);
+      target = d.resolve ? await resolved2(target, d.url) : d.url;
+    }
+    const created = await chrome.tabs.create({ url: target, active: !msg.background, openerTabId: tab.id, index: tab.index + 1 });
+    if (!msg.deal || created.id === void 0) return;
+    const now = Date.now();
+    const marks = liveGroupTabs((await chrome.storage.session.get(GROUP_TABS_KEY))[GROUP_TABS_KEY], now);
+    marks[String(created.id)] = now;
+    await chrome.storage.session.set({ [GROUP_TABS_KEY]: marks });
+  }
+  async function maybeShowPicker(tabId, status, url) {
+    if (status !== "complete") return;
+    const now = Date.now();
+    const marks = liveGroupTabs((await chrome.storage.session.get(GROUP_TABS_KEY))[GROUP_TABS_KEY], now);
+    const at = marks[String(tabId)];
+    if (at === void 0) return;
+    let trackerHost;
+    try {
+      trackerHost = new URL((await getSettings()).trackerUrl).hostname;
+    } catch {
+    }
+    if (!pickerDue(at, url, now, trackerHost)) {
+      if (url && /^https:/.test(url)) {
+        delete marks[String(tabId)];
+        await chrome.storage.session.set({ [GROUP_TABS_KEY]: marks });
+      }
+      return;
+    }
+    delete marks[String(tabId)];
+    await chrome.storage.session.set({ [GROUP_TABS_KEY]: marks });
+    const data = parsePickerData(await trackerGet(`/api/portal-rates/for-host?host=${encodeURIComponent(new URL(url).hostname.toLowerCase())}`), now);
+    if (!data) return;
+    await chrome.scripting.executeScript({ target: { tabId }, func: showPortalPicker, args: [data] }).catch(() => {
+    });
   }
 
   // src/background/index.ts
@@ -7192,13 +7495,8 @@ product products print pdf qr media store stores package packages delivery deliv
   });
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === "OPEN_GROUP_LINK") {
-      try {
-        const u = new URL(String(message.url));
-        if (sender.tab && (u.protocol === "https:" || u.protocol === "http:")) {
-          chrome.tabs.create({ url: u.toString(), active: !message.background, openerTabId: sender.tab.id, index: sender.tab.index + 1 });
-        }
-      } catch {
-      }
+      openGroupLink(message, sender).catch(() => {
+      });
       return;
     }
     if (message.type === "PING") {
@@ -7559,6 +7857,8 @@ product products print pdf qr media store stores package packages delivery deliv
     }
   }
   chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+    maybeShowPicker(tabId, info.status, tab.url).catch(() => {
+    });
     if (!tab.url) return;
     if (info.status !== "loading" && info.status !== "complete") return;
     const stored = await chrome.storage.local.get(["devMode", "devModeUrl"]);
@@ -7801,7 +8101,7 @@ product products print pdf qr media store stores package packages delivery deliv
     });
   }
   var pendingCbmScrapes = /* @__PURE__ */ new Map();
-  async function runScrapeCbm(trackerBase, headers, rawPayload) {
+  async function runScrapeCbm(trackerBase2, headers, rawPayload) {
     let merchants = [];
     if (rawPayload) {
       try {
@@ -7810,7 +8110,7 @@ product products print pdf qr media store stores package packages delivery deliv
       }
     }
     if (!merchants.length) {
-      const res = await fetch(`${trackerBase}/api/bfmr/vendors`, { headers });
+      const res = await fetch(`${trackerBase2}/api/bfmr/vendors`, { headers });
       if (res.ok) merchants = await res.json();
     }
     if (!merchants.length) return { skipped: true, reason: "no merchants" };

@@ -29,9 +29,9 @@
     mod
   ));
 
-  // ../resell-tracker/resell-tracker-extension/node_modules/webextension-polyfill/dist/browser-polyfill.min.js
+  // ../../resell-tracker/resell-tracker-extension/node_modules/webextension-polyfill/dist/browser-polyfill.min.js
   var require_browser_polyfill_min = __commonJS({
-    "../resell-tracker/resell-tracker-extension/node_modules/webextension-polyfill/dist/browser-polyfill.min.js"(exports, module) {
+    "../../resell-tracker/resell-tracker-extension/node_modules/webextension-polyfill/dist/browser-polyfill.min.js"(exports, module) {
       (function(a, b) {
         if ("function" == typeof define && define.amd) define("webextension-polyfill", ["module"], b);
         else if ("undefined" != typeof exports) b(module);
@@ -158,101 +158,60 @@
     }
     return null;
   }
-  function cleanUrl(raw) {
-    let u;
-    try {
-      u = new URL(raw);
-    } catch {
-      return raw;
-    }
-    const host = bare(u.hostname);
-    if (host === "amazon.com" || host.endsWith(".amazon.com")) {
-      const m = u.pathname.match(/\/dp\/([A-Z0-9]{10})/i);
-      if (m) return `https://www.amazon.com/dp/${m[1]}`;
-    }
-    if (host === "walmart.com") return `https://www.walmart.com${u.pathname}`;
-    if (host === "bestbuy.com") return `https://www.bestbuy.com${u.pathname}`;
-    if (host === "target.com") return `https://www.target.com${u.pathname}`;
-    if (host === "dell.com" || host.endsWith(".dell.com")) return `https://www.dell.com${u.pathname}`;
-    for (const key of [...u.searchParams.keys()]) {
-      if (TRACKING_PARAMS.has(key) || key.toLowerCase().startsWith("utm_")) u.searchParams.delete(key);
-    }
-    return u.toString();
-  }
-  function scrubUrl(raw) {
-    let u;
-    try {
-      u = new URL(raw);
-    } catch {
-      return null;
-    }
-    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
-    if (RETAIL_DOMAINS.has(bare(u.hostname))) return cleanUrl(raw);
-    const dest = extractDestParam(u);
-    if (dest) return cleanUrl(dest);
-    return cleanUrl(raw);
-  }
-  var import_browser_polyfill_min, TRACKING_PARAMS, RETAIL_DOMAINS, DEST_PARAMS, bare;
+  var import_browser_polyfill_min, DEST_PARAMS;
   var init_scrubLink = __esm({
     "src/lib/scrubLink.ts"() {
       "use strict";
       import_browser_polyfill_min = __toESM(require_browser_polyfill_min(), 1);
-      TRACKING_PARAMS = /* @__PURE__ */ new Set([
-        "utm_source",
-        "utm_medium",
-        "utm_campaign",
-        "utm_term",
-        "utm_content",
-        "utm_id",
-        "tag",
-        "linkCode",
-        "camp",
-        "creative",
-        "creativeASIN",
-        "ascsubtag",
-        "linkId",
-        "wmlspartner",
-        "affp",
-        "veh",
-        "sourceid",
-        "adid",
-        "WT.mc_id",
-        "icmpid",
-        "cid",
-        "ranMID",
-        "ranEAID",
-        "ranSiteID",
-        "AID",
-        "PID",
-        "u1",
-        "ref",
-        "aff_id",
-        "affiliate_id",
-        "clickid",
-        "click_id",
-        "sid",
-        "vsid",
-        "cmpid",
-        "cmp",
-        "LSNSUBSITE",
-        "LSNPUBID"
-      ]);
-      RETAIL_DOMAINS = /* @__PURE__ */ new Set([
-        "amazon.com",
-        "walmart.com",
-        "bestbuy.com",
-        "target.com",
-        "dell.com",
-        "costco.com",
-        "bhphotovideo.com",
-        "homedepot.com",
-        "lowes.com",
-        "staples.com",
-        "samsclub.com",
-        "bedbathandbeyond.com"
-      ]);
       DEST_PARAMS = ["url", "dest", "destination", "u", "r", "redirect", "to", "target", "link", "goto", "out"];
-      bare = (host) => host.replace(/^www\./, "");
+    }
+  });
+
+  // src/lib/carrierLink.ts
+  function fedex12Ok(n) {
+    if (!/^\d{12}$/.test(n)) return false;
+    let sum = 0;
+    for (let i = 0; i < 11; i++) sum += Number(n[i]) * FEDEX_12_WEIGHTS[i];
+    return sum % 11 % 10 === Number(n[11]);
+  }
+  function trackingPageFor(raw) {
+    const n = raw.trim().replace(/\s+/g, "");
+    if (AMAZON_TBA.test(n)) return `https://track.amazon.com/tracking/${encodeURIComponent(n.toUpperCase())}`;
+    if (UPS_1Z.test(n)) return `https://www.ups.com/track?tracknum=${n.toUpperCase()}`;
+    if (FEDEX_96.test(n) || /^\d{20}$/.test(n) || /^\d{15}$/.test(n) || fedex12Ok(n)) return `https://www.fedex.com/fedextrack/?trknbr=${n}`;
+    if (USPS_PREFIXED.test(n) || USPS_INTL.test(n)) return `https://tools.usps.com/go/TrackConfirmAction?tLabels=${n.toUpperCase()}`;
+    return null;
+  }
+  function aftershipTarget(href) {
+    let u;
+    try {
+      u = new URL(href);
+    } catch {
+      return null;
+    }
+    const candidates = [...u.pathname.split("/"), ...[...u.searchParams.values()].flatMap((v) => v.split(","))];
+    for (const c of candidates) {
+      let seg = c;
+      try {
+        seg = decodeURIComponent(c);
+      } catch {
+      }
+      const url = seg ? trackingPageFor(seg) : null;
+      if (url) return url;
+    }
+    return null;
+  }
+  var import_browser_polyfill_min2, UPS_1Z, AMAZON_TBA, FEDEX_96, USPS_PREFIXED, USPS_INTL, FEDEX_12_WEIGHTS;
+  var init_carrierLink = __esm({
+    "src/lib/carrierLink.ts"() {
+      "use strict";
+      import_browser_polyfill_min2 = __toESM(require_browser_polyfill_min(), 1);
+      UPS_1Z = /^1Z[0-9A-Z]{6}[0-9A-Z]{2}[0-9]{8,9}$/i;
+      AMAZON_TBA = /^TBA\d{9,15}$/i;
+      FEDEX_96 = /^96\d{18,20}$/;
+      USPS_PREFIXED = /^(92|93|94|82|70|23|03)\d{18,20}$/;
+      USPS_INTL = /^[A-Z]{2}\d{9}US$/i;
+      FEDEX_12_WEIGHTS = [3, 1, 7, 3, 1, 7, 3, 1, 7, 3, 1];
     }
   });
 
@@ -267,7 +226,12 @@
   function hostIs(host, domain) {
     return host === domain || host.endsWith("." + domain);
   }
+  function isTrackingHost(host) {
+    const h = host.toLowerCase();
+    return TRACKING_DOMAINS.some((d) => hostIs(h, d));
+  }
   function isDealHost(host, trackerHost) {
+    if (isTrackingHost(host)) return false;
     if (trackerHost && host === trackerHost.toLowerCase()) return false;
     if (GROUP_SITES.some((s) => hostIs(host, s.domain))) return false;
     return !NON_DEAL_DOMAINS.some((d) => hostIs(host, d));
@@ -292,21 +256,28 @@
     }
     return isDealHost(host, trackerHost);
   }
-  function buildGoUrl(trackerBase, href, src) {
-    const base = trackerBase.trim().replace(/\/+$/, "");
-    return `${base}/go?url=${encodeURIComponent(href)}&src=${src}`;
+  function isTrackingLink(href) {
+    try {
+      return isTrackingHost(new URL(href).hostname);
+    } catch {
+      return false;
+    }
   }
-  function destinationFor(href, src, settings) {
-    const base = (settings.trackerUrl ?? "").trim();
-    if (base && settings.extensionSecret) return buildGoUrl(base, href, src);
-    return scrubUrl(href) ?? href;
+  function trackingRewrite(href) {
+    try {
+      const h = new URL(href).hostname.toLowerCase();
+      return h === "aftership.com" || h.endsWith(".aftership.com") ? aftershipTarget(href) : null;
+    } catch {
+      return null;
+    }
   }
-  var import_browser_polyfill_min2, GROUP_SITES, GROUP_LINKS_KEY, NON_DEAL_DOMAINS;
+  var import_browser_polyfill_min3, GROUP_SITES, GROUP_LINKS_KEY, NON_DEAL_DOMAINS, TRACKING_DOMAINS;
   var init_groupLinks = __esm({
     "src/lib/groupLinks.ts"() {
       "use strict";
-      import_browser_polyfill_min2 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min3 = __toESM(require_browser_polyfill_min(), 1);
       init_scrubLink();
+      init_carrierLink();
       GROUP_SITES = [
         { key: "bfmr", label: "BFMR", domain: "bfmr.com" },
         { key: "bg", label: "BuyingGroup", domain: "buyinggroup.com" },
@@ -334,13 +305,32 @@
         "cloudflare.com",
         "recaptcha.net"
       ];
+      TRACKING_DOMAINS = [
+        "aftership.com",
+        "ups.com",
+        "usps.com",
+        "fedex.com",
+        "dhl.com",
+        "ontrac.com",
+        "lasership.com",
+        "lso.com",
+        "17track.net",
+        "parcelsapp.com",
+        "narvar.com",
+        "route.com",
+        "parcelmonitor.com",
+        "track.amazon.com",
+        "pitneybowes.com",
+        "pkgtrack.com",
+        "ordertracking.com"
+      ];
     }
   });
 
   // src/content/group-links.ts
   var require_group_links = __commonJS({
     "src/content/group-links.ts"() {
-      var import_browser_polyfill_min3 = __toESM(require_browser_polyfill_min());
+      var import_browser_polyfill_min4 = __toESM(require_browser_polyfill_min());
       init_groupLinks();
       var site = siteForHost(location.hostname);
       if (site) {
@@ -365,11 +355,12 @@
             trackerHost = cfg.trackerUrl ? new URL(cfg.trackerUrl).hostname : void 0;
           } catch {
           }
-          if (!isOutboundDealLink(href, site, trackerHost)) return;
+          const rewrite = isTrackingLink(href) ? trackingRewrite(href) : null;
+          if (!rewrite && !isOutboundDealLink(href, site, trackerHost)) return;
           e.preventDefault();
           e.stopImmediatePropagation();
           const background = isAux || e.ctrlKey || e.metaKey;
-          chrome.runtime.sendMessage({ type: "OPEN_GROUP_LINK", url: destinationFor(href, site.key, cfg), background }).catch(() => {
+          chrome.runtime.sendMessage({ type: "OPEN_GROUP_LINK", url: rewrite ?? href, deal: !rewrite, background }).catch(() => {
           });
         };
         document.addEventListener("click", handle, true);

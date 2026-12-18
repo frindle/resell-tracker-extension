@@ -29,9 +29,9 @@
     mod
   ));
 
-  // ../resell-tracker/resell-tracker-extension/node_modules/webextension-polyfill/dist/browser-polyfill.min.js
+  // ../../resell-tracker/resell-tracker-extension/node_modules/webextension-polyfill/dist/browser-polyfill.min.js
   var require_browser_polyfill_min = __commonJS({
-    "../resell-tracker/resell-tracker-extension/node_modules/webextension-polyfill/dist/browser-polyfill.min.js"(exports, module) {
+    "../../resell-tracker/resell-tracker-extension/node_modules/webextension-polyfill/dist/browser-polyfill.min.js"(exports, module) {
       (function(a, b) {
         if ("function" == typeof define && define.amd) define("webextension-polyfill", ["module"], b);
         else if ("undefined" != typeof exports) b(module);
@@ -2401,6 +2401,15 @@
     }
   });
 
+  // src/lib/carrierLink.ts
+  var import_browser_polyfill_min13;
+  var init_carrierLink = __esm({
+    "src/lib/carrierLink.ts"() {
+      "use strict";
+      import_browser_polyfill_min13 = __toESM(require_browser_polyfill_min(), 1);
+    }
+  });
+
   // src/lib/groupLinks.ts
   function isGroupEnabled(s, key) {
     return s?.[key] === true;
@@ -2408,12 +2417,13 @@
   function originsForGroup(site) {
     return [`https://*.${site.domain}/*`, `https://${site.domain}/*`];
   }
-  var import_browser_polyfill_min13, GROUP_SITES, GROUP_LINKS_KEY;
+  var import_browser_polyfill_min14, GROUP_SITES, GROUP_LINKS_KEY;
   var init_groupLinks = __esm({
     "src/lib/groupLinks.ts"() {
       "use strict";
-      import_browser_polyfill_min13 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min14 = __toESM(require_browser_polyfill_min(), 1);
       init_scrubLink();
+      init_carrierLink();
       GROUP_SITES = [
         { key: "bfmr", label: "BFMR", domain: "bfmr.com" },
         { key: "bg", label: "BuyingGroup", domain: "buyinggroup.com" },
@@ -2445,11 +2455,11 @@
       });
     }
   }
-  var import_browser_polyfill_min14, idFor;
+  var import_browser_polyfill_min15, idFor;
   var init_groupLinkScripts = __esm({
     "src/lib/groupLinkScripts.ts"() {
       "use strict";
-      import_browser_polyfill_min14 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min15 = __toESM(require_browser_polyfill_min(), 1);
       init_groupLinks();
       idFor = (s) => `group-links-${s.key}`;
     }
@@ -2459,18 +2469,18 @@
   function extensionBrowser(extensionBaseUrl) {
     return extensionBaseUrl.startsWith("moz-extension://") ? "firefox" : "chrome";
   }
-  var import_browser_polyfill_min15;
+  var import_browser_polyfill_min16;
   var init_browserTarget = __esm({
     "src/lib/browserTarget.ts"() {
       "use strict";
-      import_browser_polyfill_min15 = __toESM(require_browser_polyfill_min(), 1);
+      import_browser_polyfill_min16 = __toESM(require_browser_polyfill_min(), 1);
     }
   });
 
   // src/options/options.ts
   var require_options = __commonJS({
     "src/options/options.ts"() {
-      var import_browser_polyfill_min16 = __toESM(require_browser_polyfill_min());
+      var import_browser_polyfill_min17 = __toESM(require_browser_polyfill_min());
       init_storage();
       init_api();
       init_tracker_script();

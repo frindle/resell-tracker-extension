@@ -1,6 +1,6 @@
 // Runs on the buying-group sites the user switched on in Settings. It only decides
-// where a clicked outbound link goes; it never reads, stores or sends page content.
-import { GROUP_LINKS_KEY, destinationFor, isGroupEnabled, isOutboundDealLink, siteForHost, type GroupLinkSettings } from '../lib/groupLinks';
+// where a clicked outbound link goes (the clean merchant page, or the carrier's page for AfterShip links); it never reads, stores or sends page content.
+import { GROUP_LINKS_KEY, isGroupEnabled, isOutboundDealLink, isTrackingLink, siteForHost, trackingRewrite, type GroupLinkSettings } from '../lib/groupLinks';
 
 const site = siteForHost(location.hostname);
 
@@ -23,11 +23,13 @@ if (site) {
     const href = el.href;
     let trackerHost: string | undefined;
     try { trackerHost = cfg.trackerUrl ? new URL(cfg.trackerUrl).hostname : undefined; } catch { /* ignore */ }
-    if (!isOutboundDealLink(href, site, trackerHost)) return;
+    // Tracking links are never deal links: an AfterShip link with a readable number goes to the carrier's page, any other is left alone.
+    const rewrite = isTrackingLink(href) ? trackingRewrite(href) : null;
+    if (!rewrite && !isOutboundDealLink(href, site, trackerHost)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     const background = isAux || e.ctrlKey || e.metaKey;
-    chrome.runtime.sendMessage({ type: 'OPEN_GROUP_LINK', url: destinationFor(href, site.key, cfg), background }).catch(() => {});
+    chrome.runtime.sendMessage({ type: 'OPEN_GROUP_LINK', url: rewrite ?? href, deal: !rewrite, background }).catch(() => {});
   };
   document.addEventListener('click', handle, true);
   document.addEventListener('auxclick', handle, true);
