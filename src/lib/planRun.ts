@@ -37,6 +37,8 @@ export interface TabDriver {
   keepInTab(tab: number): Promise<void>;
   /** Brings a run's tab to the front so a person can get through a bot check there. */
   showTab?(tab: number): Promise<void>;
+  /** The bot-check hold ended (passed, timed out or failed): drop the notice raised by showTab. */
+  clearTab?(): void;
   /** Leaves a run's tab open at the end (one still at a bot check). */
   keepOpen?(tab: number): void;
   /** Closes every tab the run opened or adopted (except kept ones), the camera and the keepalive. Never touches other tabs. */
@@ -179,6 +181,7 @@ export async function runPlan(
     const hold = botHold(step.timeoutMs ?? timing.waitMs, driver.now(), BOT_HOLD_MS);
     const tag = (m: string): string => (hold.held ? `${m} after botCheck` : m);
     let last: ProbeRes | null = null;
+    try {
     while (driver.now() < hold.deadline) {
       await driver.sleep(timing.pollMs);
       try {
@@ -196,6 +199,7 @@ export async function runPlan(
         if (hold.seen(!!r.botCheck, driver.now())) await driver.showTab?.(t).catch(() => {});
       } catch { /* still loading or navigating */ }
     }
+    } finally { if (hold.held) driver.clearTab?.(); }
     let code: string = iter === 0 && step.timeoutFirst ? step.timeoutFirst : step.timeout;
     if (step.timeoutAlt && last && last.hits[altAt]) code = step.timeoutAlt.code;
     if (last?.botCheck) { code = 'bot-check'; driver.keepOpen?.(t); }

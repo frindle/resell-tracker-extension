@@ -36,7 +36,8 @@ export async function grantTrackerAccess(trackerUrl: string): Promise<boolean> {
   if (!pattern) return false;
   // First await-free call in the handler chain; explicit http/https origins (Brave rejects wildcard-scheme patterns).
   const origins = originsFor(trackerUrl).filter(o => !o.includes('amazon.com'));
-  await chrome.permissions.request({ origins }).catch(() => false);
+  // Same prompt also asks for the local Clamshell address (bot-check phone notice); optional, never checked below.
+  await chrome.permissions.request({ origins: [...origins, 'http://127.0.0.1:5931/*'] }).catch(() => false);
   if (!(await chrome.permissions.contains({ origins }).catch(() => false))) return false;
   await registerTrackerScript(pattern);
   return true;

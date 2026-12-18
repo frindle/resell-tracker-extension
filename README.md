@@ -41,6 +41,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.2.0
+
+- **Bot-check notice for Clamshell.** When a run pauses at a bot check and brings the tab forward, it tells the local Clamshell app (`POST http://127.0.0.1:5931/attention`, hostname only, plus the challenge area's screen rect when a known captcha element is on the page) so the owner gets a phone notice and solves it by hand, and clears it (`/attention/clear`) when the hold ends. Fire-and-forget with a 2-second timeout; no Clamshell, no effect. Nothing solves or gets around a check. The address is an optional host permission, requested together with tracker access on Connect (existing installs are not disabled; click Connect again to grant it).
+
 ### 2.1.1
 
 - **Next command runs at once.** After a poll that ran a command, the extension polls again right away until one runs nothing, instead of waiting for the 1-minute alarm. Skipped commands do not trigger a repoll; one poll at a time.
