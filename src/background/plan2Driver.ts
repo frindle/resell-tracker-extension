@@ -39,8 +39,12 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
   // It is recorded too, so the orphan sweep after a worker restart closes it along with the opener.
   // Tabs a page opened, with when, so a click that follows its new tab can find it.
   const spawned: Array<{ id: number; opener: number; at: number }> = [];
+  // Tabs opened in one of this run's windows without an opener (a rel=noopener link): followTab adopts one only once it is on a plan host.
+  const unclaimed: Array<{ id: number; at: number }> = [];
   const onTab = (t: chrome.tabs.Tab) => {
-    if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) { opened.add(t.id); spawned.push({ id: t.id, opener: t.openerTabId, at: Date.now() }); void record(); }
+    if (t.id == null) return;
+    if (t.openerTabId != null && opened.has(t.openerTabId)) { opened.add(t.id); spawned.push({ id: t.id, opener: t.openerTabId, at: Date.now() }); void record(); }
+    else if (t.openerTabId == null && [...windows.values()].includes(t.windowId)) unclaimed.push({ id: t.id, at: Date.now() });
   };
   const cams = new Map<number, ReturnType<typeof cardCamera>>();
   const shown = new Map<number, { windowId: number; wasMinimized: boolean }>();
@@ -92,6 +96,12 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
       for (const end = Date.now() + waitMs; ; await new Promise(r => setTimeout(r, 250))) {
         const hit = spawned.find(s => s.opener === opener && s.at >= since && opened.has(s.id));
         if (hit) return hit.id;
+        for (const u of unclaimed.filter(x => x.at >= since && !opened.has(x.id))) {
+          const t = await chrome.tabs.get(u.id).catch(() => null);
+          let h = '';
+          try { h = new URL(t?.pendingUrl || t?.url || '').hostname.toLowerCase(); } catch { /* not loaded yet */ }
+          if (t && hosts.includes(h)) { opened.add(u.id); if (t.windowId != null) windows.set(u.id, t.windowId); void record(); return u.id; }
+        }
         if (Date.now() >= end) return null;
       }
     },

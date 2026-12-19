@@ -387,6 +387,12 @@ test('a wait without optional still fails on timeout', async () => {
   assert.equal(r.result.failure?.code, 'wait-timeout');
 });
 
+test('a wait timeout names the host the page was on, nothing more', async () => {
+  const d = new Fake({ conds: () => false });
+  const r = await run(plan([OPEN, { id: 'w', do: 'wait', until: { exists: '#never' }, timeoutMs: 300, pollMs: 100 }]), d);
+  assert.equal(r.result.failure?.detail, 'on shop.example.com');
+});
+
 test('the title condition reaches the driver probe', async () => {
   const seen: any[] = [];
   const d = new Fake({ conds: c => { seen.push(c); return c.title === 'consent|blocked'; } });
@@ -441,7 +447,7 @@ test('click.follow carries on in the tab the click opened; no new tab keeps the 
   d.followFor = 7;
   await run(p5([OPEN, { id: 'c', do: 'click', text: '^open card$', follow: true }, { id: 'w', do: 'wait', until: { exists: '#x' }, timeoutMs: 1000 }]), d);
   assert.equal(d.clickSpecs[0].text, '^open card$');
-  assert.deepEqual(d.followArgs[0][0], 1);
+  assert.deepEqual(d.followArgs[0], [1, 30_000]);
   assert.equal(d.tabs.at(-1), 7);
   const same = new Fake5({ conds: () => true });
   await run(p5([OPEN, { id: 'c', do: 'click', clickable: 'Go', follow: true }, { id: 'w', do: 'wait', until: { exists: '#x' }, timeoutMs: 1000 }]), same);
