@@ -87,6 +87,8 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
   let diag: unknown;
 
   const fail = (step: Step2, code: string, detail = ''): Flow => ({ fail: code, detail, step });
+  // An eGift button can claim the card before it opens the issuer's tab: give that tab time to appear.
+  const FOLLOW_MS = 30_000;
   const elseCode = (s: Step2, dflt: string): string => (typeof s.else === 'string' ? s.else : dflt);
   const need = (): number => { if (tab == null) throw new Error('no tab'); return tab; };
 
@@ -171,7 +173,8 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
           while (true) {
             await driver.sleep(poll);
             try { if (await evalCond(step.until)) return 'next'; } catch { /* still loading or navigating */ }
-            if (driver.now() >= until) return step.optional === true ? 'next' : fail(step, elseCode(step, 'wait-timeout'));
+            // The host only (never the path or query): which site the page was on says what went wrong.
+            if (driver.now() >= until) return step.optional === true ? 'next' : fail(step, elseCode(step, 'wait-timeout'), tab != null ? `on ${await driver.host(tab).catch(() => '')}` : '');
             // A person clears a check by hand: the page comes to the front once, after showAfterMs.
             if (step.show === true && !shown && driver.now() >= showAt && tab != null) {
               shown = true;
@@ -193,7 +196,7 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         const r = await driver.click(from, { selector: step.selector, clickable: step.clickable, orText: step.orText, text: step.text, allFrames: step.allFrames }, deny);
         if (r === 'ok') {
           // The click may have opened a tab (a portal link): carry on there. None opened: the same tab.
-          if (step.follow === true && driver.followTab) { const next = await driver.followTab(from, since, 6000).catch(() => null); if (next != null) { tab = next; tabs++; } }
+          if (step.follow === true && driver.followTab) { const next = await driver.followTab(from, since, FOLLOW_MS).catch(() => null); if (next != null) { tab = next; tabs++; } }
           return 'next';
         }
         if (r === 'denied') return fail(step, 'click-denied', 'the control is on the deny list');
