@@ -5643,12 +5643,14 @@ product products print pdf qr media store stores package packages delivery deliv
     const windows = /* @__PURE__ */ new Map();
     const record = () => rememberPages(PAGES_KEY, [...opened].map((tabId) => ({ tabId, windowId: windows.get(tabId) })));
     const spawned = [];
+    const unclaimed = [];
     const onTab = (t) => {
-      if (t.id != null && t.openerTabId != null && opened.has(t.openerTabId)) {
+      if (t.id == null) return;
+      if (t.openerTabId != null && opened.has(t.openerTabId)) {
         opened.add(t.id);
         spawned.push({ id: t.id, opener: t.openerTabId, at: Date.now() });
         void record();
-      }
+      } else if (t.openerTabId == null && [...windows.values()].includes(t.windowId)) unclaimed.push({ id: t.id, at: Date.now() });
     };
     const cams = /* @__PURE__ */ new Map();
     const shown = /* @__PURE__ */ new Map();
@@ -5709,6 +5711,20 @@ product products print pdf qr media store stores package packages delivery deliv
         for (const end = Date.now() + waitMs2; ; await new Promise((r) => setTimeout(r, 250))) {
           const hit = spawned.find((s) => s.opener === opener && s.at >= since && opened.has(s.id));
           if (hit) return hit.id;
+          for (const u of unclaimed.filter((x) => x.at >= since && !opened.has(x.id))) {
+            const t = await chrome.tabs.get(u.id).catch(() => null);
+            let h = "";
+            try {
+              h = new URL(t?.pendingUrl || t?.url || "").hostname.toLowerCase();
+            } catch {
+            }
+            if (t && hosts.includes(h)) {
+              opened.add(u.id);
+              if (t.windowId != null) windows.set(u.id, t.windowId);
+              void record();
+              return u.id;
+            }
+          }
           if (Date.now() >= end) return null;
         }
       },
@@ -5851,6 +5867,7 @@ product products print pdf qr media store stores package packages delivery deliv
     let failure = null;
     let diag;
     const fail = (step3, code3, detail = "") => ({ fail: code3, detail, step: step3 });
+    const FOLLOW_MS = 3e4;
     const elseCode = (s, dflt) => typeof s.else === "string" ? s.else : dflt;
     const need = () => {
       if (tab == null) throw new Error("no tab");
@@ -5950,7 +5967,7 @@ product products print pdf qr media store stores package packages delivery deliv
                 if (await evalCond(step3.until)) return "next";
               } catch {
               }
-              if (driver.now() >= until) return step3.optional === true ? "next" : fail(step3, elseCode(step3, "wait-timeout"));
+              if (driver.now() >= until) return step3.optional === true ? "next" : fail(step3, elseCode(step3, "wait-timeout"), tab != null ? `on ${await driver.host(tab).catch(() => "")}` : "");
               if (step3.show === true && !shown && driver.now() >= showAt && tab != null) {
                 shown = true;
                 await driver.show?.(tab).catch(() => {
@@ -5973,7 +5990,7 @@ product products print pdf qr media store stores package packages delivery deliv
           const r = await driver.click(from, { selector: step3.selector, clickable: step3.clickable, orText: step3.orText, text: step3.text, allFrames: step3.allFrames }, deny);
           if (r === "ok") {
             if (step3.follow === true && driver.followTab) {
-              const next = await driver.followTab(from, since, 6e3).catch(() => null);
+              const next = await driver.followTab(from, since, FOLLOW_MS).catch(() => null);
               if (next != null) {
                 tab = next;
                 tabs2++;

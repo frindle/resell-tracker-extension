@@ -41,6 +41,11 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.1
+
+- **Gift card captures follow the issuer tab.** After "Get your gift card", the capture waits up to 30 seconds for the new tab and also matches it by site when Chrome does not link it to the Amazon tab. vcdelivery cards were timing out on the Amazon page.
+- **A capture that times out says which site the page was on** (the site name only).
+
 ### 2.3.0
 
 - **Group links go straight to the clean merchant page.** Deal links clicked on BFMR, BuyingGroup, Big Sky Buyers and Cash Out Kings are scrubbed locally and opened directly, no longer through the tracker's /go page. Shortened links (ftc.cash and similar) are resolved by the tracker when paired, and fall back to the original link if that fails.
