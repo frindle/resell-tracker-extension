@@ -41,6 +41,11 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.4
+
+- **Gift card captures keep looking for the issuer tab.** A gift card page that opens late, or starts blank, is now picked up while the capture waits for the card instead of being dropped after the first 30 seconds.
+- **Clearer capture failures.** A failed capture now notes the extension version, what was clicked and which sites the new tabs opened on (site names only).
+
 ### 2.3.3
 
 - **Group payouts on Amazon product pages.** A small box at the top right lists what each buying group (BFMR, BG) pays per unit for the item, from the tracker's cached deal lists. Nothing shows when no deal matches; dismiss it with the x.
