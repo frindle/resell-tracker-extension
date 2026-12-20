@@ -55,7 +55,7 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
     // Any other new tab (no opener, or an opener that is not ours: Chromium and Brave differ) is judged by its host once it has one.
     else unclaimed.push({ id: t.id, at: Date.now() });
   };
-  const onUpdated = (id: number, info: chrome.tabs.TabChangeInfo) => { if (info.url && born.has(id)) note(`u:${hostIn(info.url)}`); };
+  const onUpdated = (id: number, info: { url?: string }) => { if (info.url && born.has(id)) note(`u:${hostIn(info.url)}`); };
   const cams = new Map<number, ReturnType<typeof cardCamera>>();
   const shown = new Map<number, { windowId: number; wasMinimized: boolean }>();
   try { chrome.tabs.onCreated?.addListener(onTab); chrome.tabs.onUpdated?.addListener(onUpdated); } catch { /* not available */ }
