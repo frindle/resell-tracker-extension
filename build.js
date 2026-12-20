@@ -12,6 +12,7 @@ const outdir = 'dist';
 const backgroundEntry = { 'background': 'src/background/index.ts' };
 const contentEntries = {
   'content/amazon': 'src/content/amazon.ts',
+  'content/asin-prices': 'src/content/asin-prices.ts',
   'content/walmart': 'src/content/walmart.ts',
   'content/costco': 'src/content/costco.ts',
   'content/costco-config': 'src/content/costco-config.ts',
