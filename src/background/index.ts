@@ -255,6 +255,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return;
   }
 
+  // The Amazon product page asks what each group pays for this ASIN; the tracker answers from its cache.
+  if (message.type === 'ASIN_PRICES') {
+    fetchAsinPrices(String(message.asin)).then(prices => sendResponse({ prices })).catch(() => sendResponse({ prices: [] }));
+    return true; // async response
+  }
+
   if (message.type === 'PING') {
     sendResponse({ ok: true });
     return;
@@ -1132,3 +1138,17 @@ closeOrphanCostcoTab().then(async commandId => {
   headers['X-Extension-Browser'] = isFirefox ? 'firefox' : 'chrome';
   await patchCommand(upgradeUrl(trackerUrl), commandId, 'failed', headers, { error: 'browser restarted during the sync' });
 }).catch(() => {});
+
+async function fetchAsinPrices(asin: string): Promise<unknown[]> {
+  const { trackerUrl, apiKey, extensionSecret, userId } = await import('../lib/storage').then(m => m.getSettings());
+  if (!trackerUrl || !/^[A-Z0-9]{10}$/.test(asin)) return [];
+  const headers: Record<string, string> = {};
+  if (apiKey) headers['X-API-Key'] = apiKey;
+  if (extensionSecret) headers['X-Extension-Secret'] = extensionSecret;
+  if (userId) headers['X-Extension-User-Id'] = userId;
+  headers['X-Extension-Browser'] = isFirefox ? 'firefox' : 'chrome';
+  const res = await fetch(`${upgradeUrl(trackerUrl)}/api/extension/asin-prices?asin=${asin}`, { headers });
+  if (!res.ok) return [];
+  const data = await res.json() as { prices?: unknown[] };
+  return Array.isArray(data.prices) ? data.prices : [];
+}

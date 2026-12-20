@@ -41,6 +41,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.3
+
+- **Group payouts on Amazon product pages.** A small box at the top right lists what each buying group (BFMR, BG) pays per unit for the item, from the tracker's cached deal lists. Nothing shows when no deal matches; dismiss it with the x.
+
 ### 2.3.2
 
 - **Gift card captures find the issuer tab in any window.** When the gift card page opens in a different Chrome window from the run, the capture now adopts it instead of timing out.

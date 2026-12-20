@@ -7524,6 +7524,10 @@ product products print pdf qr media store stores package packages delivery deliv
       });
       return;
     }
+    if (message.type === "ASIN_PRICES") {
+      fetchAsinPrices(String(message.asin)).then((prices) => sendResponse({ prices })).catch(() => sendResponse({ prices: [] }));
+      return true;
+    }
     if (message.type === "PING") {
       sendResponse({ ok: true });
       return;
@@ -8291,4 +8295,17 @@ product products print pdf qr media store stores package packages delivery deliv
     await patchCommand(upgradeUrl2(trackerUrl), commandId, "failed", headers, { error: "browser restarted during the sync" });
   }).catch(() => {
   });
+  async function fetchAsinPrices(asin) {
+    const { trackerUrl, apiKey, extensionSecret, userId } = await Promise.resolve().then(() => (init_storage(), storage_exports)).then((m) => m.getSettings());
+    if (!trackerUrl || !/^[A-Z0-9]{10}$/.test(asin)) return [];
+    const headers = {};
+    if (apiKey) headers["X-API-Key"] = apiKey;
+    if (extensionSecret) headers["X-Extension-Secret"] = extensionSecret;
+    if (userId) headers["X-Extension-User-Id"] = userId;
+    headers["X-Extension-Browser"] = isFirefox ? "firefox" : "chrome";
+    const res = await fetch(`${upgradeUrl2(trackerUrl)}/api/extension/asin-prices?asin=${asin}`, { headers });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.prices) ? data.prices : [];
+  }
 })();
