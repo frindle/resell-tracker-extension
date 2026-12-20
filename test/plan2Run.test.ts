@@ -458,6 +458,18 @@ test('click.follow carries on in the tab the click opened; no new tab keeps the 
   assert.equal(nofollow.followArgs.length, 0);
 });
 
+test('click.follow: an issuer tab that shows up after the click is picked up by the next wait, and a failure carries the driver notes', async () => {
+  class Late extends Fake5 { calls = 0; async followTab() { return ++this.calls >= 4 ? 5 : null; } notes() { return 'v9 click=a>pay.example.com tabs=c:blank'; } }
+  const d = new Late({ conds: () => d.tabs.at(-1) === 5 });
+  const r = await run(p5([OPEN, { id: 'c', do: 'click', clickable: 'Go', follow: true }, { id: 'w', do: 'wait', until: { exists: '#x' }, timeoutMs: 60_000 }]), d);
+  assert.equal(r.status, 'done');
+  const none = new Late({ conds: () => false });
+  none.followTab = async () => null;
+  const f = await run(p5([OPEN, { id: 'c', do: 'click', clickable: 'Go', follow: true }, { id: 'w', do: 'wait', until: { exists: '#x' }, timeoutMs: 3000 }]), none);
+  assert.equal(f.result.failure?.code, 'wait-timeout');
+  assert.match(f.result.failure!.detail, /\| v9 click=a>pay\.example\.com tabs=c:blank$/);
+});
+
 test('click deny: the click carries the redeem words, and a denied click fails the step', async () => {
   const d = new Fake5({ clicks: 'denied' });
   const r = await run(p5([OPEN, { id: 'c', do: 'click', clickable: 'Redeem' }]), d);

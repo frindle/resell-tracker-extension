@@ -18,7 +18,7 @@ const { chromeDriver2, closeOrphanPlanPages } = await import('../src/background/
 const { chromeDriver } = await import('../src/background/planDriver.ts');
 
 function stub(winState = 'minimized') {
-  const log = { store: {} as Record<string, any>, removedTabs: [] as number[], win: [] as any[], active: [] as number[], created: null as null | ((t: any) => void) };
+  const log = { store: {} as Record<string, any>, removedTabs: [] as number[], win: [] as any[], active: [] as number[], created: null as null | ((t: any) => void), updated: null as null | ((id: number, info: any) => void) };
   const area = {
     get: async (k: string) => (k in log.store ? { [k]: log.store[k] } : {}),
     set: async (o: Record<string, unknown>) => { Object.assign(log.store, o); },
@@ -27,7 +27,7 @@ function stub(winState = 'minimized') {
   const tabs: Record<number, any> = { 7: { id: 7, windowId: 3, url: 'https://shop.example.com/' }, 8: { id: 8, windowId: 4, openerTabId: 7, url: 'https://shop.example.com/x' } };
   (globalThis as any).chrome = {
     storage: { session: area, local: area },
-    runtime: { getPlatformInfo: async () => ({}) },
+    runtime: { getPlatformInfo: async () => ({}), getManifest: () => ({ version: '9.9.9' }) },
     windows: {
       create: async () => ({ id: 3, tabs: [{ id: 7 }] }),
       update: async (id: number, o: any) => { log.win.push({ id, ...o }); return {}; },
@@ -39,6 +39,7 @@ function stub(winState = 'minimized') {
       get: async (id: number) => tabs[id],
       update: async (id: number, o: any) => { if (o.active) log.active.push(id); return tabs[id]; },
       onCreated: { addListener: (f: any) => { log.created = f; }, removeListener: () => {} },
+      onUpdated: { addListener: (f: any) => { log.updated = f; }, removeListener: () => {} },
     },
   };
   return { log, tabs };
@@ -71,5 +72,27 @@ test('showTab brings up an adopted tab and a portal tab in a minimized window', 
   assert.deepEqual(log.active, [8, 9]);
   await d.showTab!(99);
   assert.deepEqual(log.active, [8, 9]);
+  await d.closeAll();
+});
+
+test('followTab: a tab created blank, even with an opener that is not ours, is adopted once it reaches a plan host other than the clicked page', async () => {
+  const { log, tabs } = stub();
+  const d = chromeDriver2('https://t.example.com', {}, fetch, ['shop.example.com', 'pay.example.com']);
+  const own = await d.open('https://shop.example.com/');
+  const since = Date.now();
+  // Created empty, with an opener this run does not know: not adopted yet, and not forgotten.
+  tabs[10] = { id: 10, windowId: 5, openerTabId: 99, url: '' };
+  log.created!(tabs[10]);
+  assert.equal(await d.followTab!(own, since, 0), null);
+  // A redirect through the clicked page's own host is still not the issuer.
+  tabs[10].url = 'https://shop.example.com/redirect?t=secret';
+  log.updated!(10, { url: tabs[10].url });
+  assert.equal(await d.followTab!(own, since, 0), null);
+  tabs[10].url = 'https://pay.example.com/card?t=secret';
+  log.updated!(10, { url: tabs[10].url });
+  assert.equal(await d.followTab!(own, since, 0), 10);
+  const n = d.notes!();
+  assert.equal(n, 'v9.9.9 click=none tabs=c:blank,u:shop.example.com,u:pay.example.com');
+  assert.ok(!n.includes('secret') && !n.includes('/card'));
   await d.closeAll();
 });

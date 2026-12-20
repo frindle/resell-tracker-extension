@@ -37,6 +37,8 @@ export interface Driver2 {
   show?(tab: number): Promise<void>;
   /** Puts the window back the way `show` found it (minimized again) and clears the notice. */
   hide?(tab: number): Promise<void>;
+  /** One short line for a failure detail: extension version, the clicked element, the tabs created or updated since (hosts only). */
+  notes?(): string;
   /** The tab a click opened from `opener` since `since` (driver clock), waiting up to `waitMs`; null when the click opened none. */
   followTab?(opener: number, since: number, waitMs: number): Promise<number | null>;
   /** A JPEG (base64) from the top of the page's `selector` down to the lowest `to` element; 'no-end' when no end was found, null when it failed. */
@@ -85,6 +87,8 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
   let posted = 0;
   let failure: Failure2 | null = null;
   let diag: unknown;
+  // A click that followed no tab: the next wait looks again each poll, since the issuer tab can finish loading late.
+  let late: { from: number; since: number } | null = null;
 
   const fail = (step: Step2, code: string, detail = ''): Flow => ({ fail: code, detail, step });
   // An eGift button can claim the card before it opens the issuer's tab: give that tab time to appear.
@@ -172,6 +176,10 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         try {
           while (true) {
             await driver.sleep(poll);
+            if (late && driver.followTab) {
+              const n = await driver.followTab(late.from, late.since, 0).catch(() => null);
+              if (n != null) { tab = n; tabs++; late = null; }
+            }
             try { if (await evalCond(step.until)) return 'next'; } catch { /* still loading or navigating */ }
             // The host only (never the path or query): which site the page was on says what went wrong.
             if (driver.now() >= until) return step.optional === true ? 'next' : fail(step, elseCode(step, 'wait-timeout'), tab != null ? `on ${await driver.host(tab).catch(() => '')}` : '');
@@ -182,6 +190,7 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
             }
           }
         } finally {
+          late = null;
           if (shown && tab != null) await driver.hide?.(tab).catch(() => {});
         }
       }
@@ -193,10 +202,11 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         if (step.delayMs) await driver.sleep(step.delayMs);
         const since = driver.now();
         const from = need();
+        late = null;
         const r = await driver.click(from, { selector: step.selector, clickable: step.clickable, orText: step.orText, text: step.text, allFrames: step.allFrames }, deny);
         if (r === 'ok') {
           // The click may have opened a tab (a portal link): carry on there. None opened: the same tab.
-          if (step.follow === true && driver.followTab) { const next = await driver.followTab(from, since, FOLLOW_MS).catch(() => null); if (next != null) { tab = next; tabs++; } }
+          if (step.follow === true && driver.followTab) { const next = await driver.followTab(from, since, FOLLOW_MS).catch(() => null); if (next != null) { tab = next; tabs++; } else late = { from, since }; }
           return 'next';
         }
         if (r === 'denied') return fail(step, 'click-denied', 'the control is on the deny list');
@@ -424,7 +434,7 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
 
   const flow = await runBlock(plan.steps);
   if (typeof flow === 'object') {
-    failure = { plan: name, planVersion: version, stepId: flow.step.id, stepType: String(flow.step.do), code: flow.fail, detail: flow.detail };
+    failure = { plan: name, planVersion: version, stepId: flow.step.id, stepType: String(flow.step.do), code: flow.fail, detail: [flow.detail, driver.notes?.()].filter(Boolean).join(' | ') };
     // HOOK: src/lib/pageDiag.ts (a sanitized page snapshot on failure) is being written elsewhere. When it
     // lands, call it here, with the tab, and put the snapshot in `diag`. Until then the driver's optional diag is used.
     if (tab != null && driver.diag) { try { diag = await driver.diag(tab); } catch { /* best-effort */ } }

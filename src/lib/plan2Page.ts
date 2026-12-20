@@ -27,7 +27,8 @@ export function p2Probe(cond: PageCond, hosts: readonly string[]): boolean {
   return false;
 }
 
-export type P2ClickRes = { status: 'ok' | 'none' | 'denied'; x?: number; y?: number };
+/** `tag` and `hrefHost` describe the element that was found (never a full URL), for failure diagnostics. */
+export type P2ClickRes = { status: 'ok' | 'none' | 'denied'; x?: number; y?: number; tag?: string; hrefHost?: string };
 /**
  * Locates (click=false: returns the centre for a trusted click) or synthetically clicks an element. Refuses a denied or
  * unnamed control. When locating, what is actually at the centre point (and its nearest clickable ancestor) must pass
@@ -72,7 +73,13 @@ export function p2Click(spec: Pick<ClickSpec2, 'selector' | 'clickable' | 'orTex
   /** True when the element has no name at all or its name hits the deny words. */
   const bad = (e: Element | null): boolean => { if (!e) return false; const t = nameOf(e); return !t || denyRe.test(t); };
   if (bad(el) || bad(el.closest(CLICKABLE))) return { status: 'denied' };
-  if (click) { el.click(); return { status: 'ok' }; }
+  const target: HTMLElement = el;
+  const about = (): { tag: string; hrefHost?: string } => {
+    let hrefHost: string | undefined;
+    try { const a = target.closest('a[href]') as HTMLAnchorElement | null; if (a) hrefHost = new URL(a.href, location.href).hostname.toLowerCase(); } catch { /* no usable href */ }
+    return { tag: (target.tagName ?? '').toLowerCase(), ...(hrefHost ? { hrefHost } : {}) };
+  };
+  if (click) { el.click(); return { status: 'ok', ...about() }; }
   el.scrollIntoView({ block: 'center', inline: 'center' });
   const r = el.getBoundingClientRect();
   const x = Math.round(r.left + r.width / 2);
@@ -95,7 +102,7 @@ export function p2Click(spec: Pick<ClickSpec2, 'selector' | 'clickable' | 'orTex
     };
     if (!inside(el, hit) && !(hitClick && inside(el, hitClick))) return { status: 'none' };
   }
-  return { status: 'ok', x, y };
+  return { status: 'ok', x, y, ...about() };
 }
 
 /** Types a value into an input and optionally submits its form. Never touches a password or payment-card field. A submit needs every submit control (or, with none, the form itself) to pass the deny test and have a name. */
