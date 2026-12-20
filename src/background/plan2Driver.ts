@@ -41,14 +41,24 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
   const spawned: Array<{ id: number; opener: number; at: number }> = [];
   // Tabs opened without an opener (a rel=noopener link), in any window: Chrome may put one in the owner's window when the run's window is minimized. followTab adopts one only once it is on a plan host other than the clicked page's.
   const unclaimed: Array<{ id: number; at: number }> = [];
+  // For failure diagnostics: the tabs created or updated since the last click, host only, and what the click hit.
+  const events: string[] = [];
+  const born = new Set<number>();
+  let clicked = '';
+  const hostIn = (u: string | undefined): string => { try { return new URL(u ?? '').hostname.toLowerCase() || 'blank'; } catch { return 'blank'; } };
+  const note = (e: string) => { if (events[events.length - 1] !== e && events.length < 12) events.push(e); };
   const onTab = (t: chrome.tabs.Tab) => {
     if (t.id == null) return;
+    born.add(t.id);
+    note(`c:${hostIn(t.pendingUrl || t.url)}`);
     if (t.openerTabId != null && opened.has(t.openerTabId)) { opened.add(t.id); spawned.push({ id: t.id, opener: t.openerTabId, at: Date.now() }); void record(); }
-    else if (t.openerTabId == null) unclaimed.push({ id: t.id, at: Date.now() });
+    // Any other new tab (no opener, or an opener that is not ours: Chromium and Brave differ) is judged by its host once it has one.
+    else unclaimed.push({ id: t.id, at: Date.now() });
   };
+  const onUpdated = (id: number, info: chrome.tabs.TabChangeInfo) => { if (info.url && born.has(id)) note(`u:${hostIn(info.url)}`); };
   const cams = new Map<number, ReturnType<typeof cardCamera>>();
   const shown = new Map<number, { windowId: number; wasMinimized: boolean }>();
-  try { chrome.tabs.onCreated?.addListener(onTab); } catch { /* not available */ }
+  try { chrome.tabs.onCreated?.addListener(onTab); chrome.tabs.onUpdated?.addListener(onUpdated); } catch { /* not available */ }
   const net = fetch as unknown as FetchLike;
   const run = async <T>(tabId: number, func: (...a: never[]) => T, args: unknown[], allFrames = false): Promise<T[]> => {
     const res = await chrome.scripting.executeScript({ target: { tabId, ...(allFrames ? { allFrames: true } : {}) }, func: func as never, args: [...args, hosts] as never });
@@ -92,6 +102,11 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
       // Only a window this run un-minimized goes back; a window the owner already had open stays as it is.
       if (s?.wasMinimized) await chrome.windows.update(s.windowId, { state: 'minimized' }).catch(() => {});
     },
+    notes() {
+      let v = '?';
+      try { v = chrome.runtime.getManifest().version; } catch { /* not available */ }
+      return `v${v} click=${clicked || 'none'} tabs=${events.join(',') || 'none'}`;
+    },
     async followTab(opener, since, waitMs) {
       const hostOf = async (id: number) => { try { return new URL((await chrome.tabs.get(id)).url ?? '').hostname.toLowerCase(); } catch { return ''; } };
       for (const end = Date.now() + waitMs; ; await new Promise(r => setTimeout(r, 250))) {
@@ -119,8 +134,10 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
     },
     async probe(tab, cond, allFrames) { return (await run(tab, p2Probe, [cond], allFrames)).some(Boolean); },
     async click(tab, spec, deny) {
+      events.length = 0;
       const loc: P2ClickRes[] = await run(tab, p2Click, [spec, deny, false], spec.allFrames === true);
       const hit = loc.find(r => r.status === 'ok');
+      clicked = hit ? `${hit.tag ?? '?'}${hit.hrefHost ? '>' + hit.hrefHost : ''}` : '';
       if (!hit) return loc.some(r => r.status === 'denied') ? 'denied' : 'none';
       // A trusted click through the debugger for the top frame; the page's own click inside frames or when unavailable.
       if (!spec.allFrames && hit.x != null && hit.y != null && await realClickAt(tab, hit.x, hit.y)) return 'ok';
@@ -170,7 +187,7 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
     },
     async closeAll() {
       clearInterval(keep);
-      try { chrome.tabs.onCreated?.removeListener(onTab); } catch { /* not available */ }
+      try { chrome.tabs.onCreated?.removeListener(onTab); chrome.tabs.onUpdated?.removeListener(onUpdated); } catch { /* not available */ }
       for (const cam of cams.values()) await cam.close().catch(() => {});
       cams.clear();
       for (const id of [...shown.keys()]) await this.hide?.(id);

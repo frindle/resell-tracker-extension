@@ -50,7 +50,7 @@ test('click: locate returns the centre; denied controls are never clicked; retur
   const d = page(`<button id="dl">Download label</button><button id="ret">Return items</button><button id="pay">Place your order</button><button id="so">Sign out</button><a id="n" href="#">Next page</a>`);
   const seen: string[] = [];
   for (const id of ['dl', 'ret', 'pay', 'so', 'n']) d.getElementById(id)!.addEventListener('click', () => seen.push(id));
-  assert.deepEqual(p2Click({ clickable: 'download label' }, DENY), { status: 'ok', x: 25, y: 40 });
+  assert.deepEqual(p2Click({ clickable: 'download label' }, DENY), { status: 'ok', x: 25, y: 40, tag: 'button' });
   assert.equal(p2Click({ clickable: 'return items' }, DENY).status, 'ok');
   assert.equal(p2Click({ selector: '#pay' }, DENY).status, 'denied');
   assert.equal(p2Click({ clickable: 'sign out' }, DENY).status, 'denied');
@@ -140,6 +140,12 @@ test('hosts: every page function does nothing on a hostname the plan does not li
   assert.equal(p2Scroll('top'), false);
   assert.equal(p2Read({ url: true }), null);
   assert.equal(p2FindImage({ alt: 'x' }), null);
+});
+
+test('click: reports the found element tag and its link host only', () => {
+  page(`<a id="l" href="https://pay.example.com/claim?t=secret">Get card</a><span id="s">Get card too</span>`);
+  assert.deepEqual(p2Click({ selector: '#l' }, DENY), { status: 'ok', x: 25, y: 40, tag: 'a', hrefHost: 'pay.example.com' });
+  assert.deepEqual(p2Click({ selector: '#s' }, DENY), { status: 'ok', x: 25, y: 40, tag: 'span' });
 });
 
 test('click: an icon-only control named by aria-label, title or value is denied by that name', () => {
