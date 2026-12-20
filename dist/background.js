@@ -5650,7 +5650,7 @@ product products print pdf qr media store stores package packages delivery deliv
         opened.add(t.id);
         spawned.push({ id: t.id, opener: t.openerTabId, at: Date.now() });
         void record();
-      } else if (t.openerTabId == null && [...windows.values()].includes(t.windowId)) unclaimed.push({ id: t.id, at: Date.now() });
+      } else if (t.openerTabId == null) unclaimed.push({ id: t.id, at: Date.now() });
     };
     const cams = /* @__PURE__ */ new Map();
     const shown = /* @__PURE__ */ new Map();
@@ -5708,6 +5708,13 @@ product products print pdf qr media store stores package packages delivery deliv
         });
       },
       async followTab(opener, since, waitMs2) {
+        const hostOf3 = async (id) => {
+          try {
+            return new URL((await chrome.tabs.get(id)).url ?? "").hostname.toLowerCase();
+          } catch {
+            return "";
+          }
+        };
         for (const end = Date.now() + waitMs2; ; await new Promise((r) => setTimeout(r, 250))) {
           const hit = spawned.find((s) => s.opener === opener && s.at >= since && opened.has(s.id));
           if (hit) return hit.id;
@@ -5718,9 +5725,10 @@ product products print pdf qr media store stores package packages delivery deliv
               h = new URL(t?.pendingUrl || t?.url || "").hostname.toLowerCase();
             } catch {
             }
-            if (t && hosts.includes(h)) {
+            const own = t != null && [...windows.values()].includes(t.windowId);
+            if (t && hosts.includes(h) && (own || h !== await hostOf3(opener))) {
               opened.add(u.id);
-              if (t.windowId != null) windows.set(u.id, t.windowId);
+              if (own) windows.set(u.id, t.windowId);
               void record();
               return u.id;
             }
