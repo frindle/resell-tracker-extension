@@ -5068,9 +5068,19 @@ product products print pdf qr media store stores package packages delivery deliv
       return !t || denyRe.test(t);
     };
     if (bad3(el) || bad3(el.closest(CLICKABLE))) return { status: "denied" };
+    const target = el;
+    const about = () => {
+      let hrefHost;
+      try {
+        const a = target.closest("a[href]");
+        if (a) hrefHost = new URL(a.href, location.href).hostname.toLowerCase();
+      } catch {
+      }
+      return { tag: (target.tagName ?? "").toLowerCase(), ...hrefHost ? { hrefHost } : {} };
+    };
     if (click) {
       el.click();
-      return { status: "ok" };
+      return { status: "ok", ...about() };
     }
     el.scrollIntoView({ block: "center", inline: "center" });
     const r = el.getBoundingClientRect();
@@ -5097,7 +5107,7 @@ product products print pdf qr media store stores package packages delivery deliv
       };
       if (!inside(el, hit) && !(hitClick && inside(el, hitClick))) return { status: "none" };
     }
-    return { status: "ok", x, y };
+    return { status: "ok", x, y, ...about() };
   }
   function p2Fill(selector, value, submit, deny, hosts) {
     if (!hosts.includes((location.hostname ?? "").toLowerCase())) return "none";
@@ -5644,18 +5654,37 @@ product products print pdf qr media store stores package packages delivery deliv
     const record = () => rememberPages(PAGES_KEY, [...opened].map((tabId) => ({ tabId, windowId: windows.get(tabId) })));
     const spawned = [];
     const unclaimed = [];
+    const events = [];
+    const born = /* @__PURE__ */ new Set();
+    let clicked = "";
+    const hostIn = (u) => {
+      try {
+        return new URL(u ?? "").hostname.toLowerCase() || "blank";
+      } catch {
+        return "blank";
+      }
+    };
+    const note = (e) => {
+      if (events[events.length - 1] !== e && events.length < 12) events.push(e);
+    };
     const onTab = (t) => {
       if (t.id == null) return;
+      born.add(t.id);
+      note(`c:${hostIn(t.pendingUrl || t.url)}`);
       if (t.openerTabId != null && opened.has(t.openerTabId)) {
         opened.add(t.id);
         spawned.push({ id: t.id, opener: t.openerTabId, at: Date.now() });
         void record();
-      } else if (t.openerTabId == null) unclaimed.push({ id: t.id, at: Date.now() });
+      } else unclaimed.push({ id: t.id, at: Date.now() });
+    };
+    const onUpdated = (id, info) => {
+      if (info.url && born.has(id)) note(`u:${hostIn(info.url)}`);
     };
     const cams = /* @__PURE__ */ new Map();
     const shown = /* @__PURE__ */ new Map();
     try {
       chrome.tabs.onCreated?.addListener(onTab);
+      chrome.tabs.onUpdated?.addListener(onUpdated);
     } catch {
     }
     const net = fetch;
@@ -5707,6 +5736,14 @@ product products print pdf qr media store stores package packages delivery deliv
         if (s?.wasMinimized) await chrome.windows.update(s.windowId, { state: "minimized" }).catch(() => {
         });
       },
+      notes() {
+        let v = "?";
+        try {
+          v = chrome.runtime.getManifest().version;
+        } catch {
+        }
+        return `v${v} click=${clicked || "none"} tabs=${events.join(",") || "none"}`;
+      },
       async followTab(opener, since, waitMs2) {
         const hostOf3 = async (id) => {
           try {
@@ -5753,8 +5790,10 @@ product products print pdf qr media store stores package packages delivery deliv
         return (await run(tab, p2Probe, [cond3], allFrames)).some(Boolean);
       },
       async click(tab, spec, deny) {
+        events.length = 0;
         const loc = await run(tab, p2Click, [spec, deny, false], spec.allFrames === true);
         const hit = loc.find((r) => r.status === "ok");
+        clicked = hit ? `${hit.tag ?? "?"}${hit.hrefHost ? ">" + hit.hrefHost : ""}` : "";
         if (!hit) return loc.some((r) => r.status === "denied") ? "denied" : "none";
         if (!spec.allFrames && hit.x != null && hit.y != null && await realClickAt(tab, hit.x, hit.y)) return "ok";
         const again = await run(tab, p2Click, [spec, deny, true], spec.allFrames === true);
@@ -5815,6 +5854,7 @@ product products print pdf qr media store stores package packages delivery deliv
         clearInterval(keep);
         try {
           chrome.tabs.onCreated?.removeListener(onTab);
+          chrome.tabs.onUpdated?.removeListener(onUpdated);
         } catch {
         }
         for (const cam of cams.values()) await cam.close().catch(() => {
@@ -5874,6 +5914,7 @@ product products print pdf qr media store stores package packages delivery deliv
     let posted = 0;
     let failure = null;
     let diag;
+    let late = null;
     const fail = (step3, code3, detail = "") => ({ fail: code3, detail, step: step3 });
     const FOLLOW_MS = 3e4;
     const elseCode = (s, dflt) => typeof s.else === "string" ? s.else : dflt;
@@ -5971,6 +6012,14 @@ product products print pdf qr media store stores package packages delivery deliv
           try {
             while (true) {
               await driver.sleep(poll);
+              if (late && driver.followTab) {
+                const n = await driver.followTab(late.from, late.since, 0).catch(() => null);
+                if (n != null) {
+                  tab = n;
+                  tabs2++;
+                  late = null;
+                }
+              }
               try {
                 if (await evalCond(step3.until)) return "next";
               } catch {
@@ -5983,6 +6032,7 @@ product products print pdf qr media store stores package packages delivery deliv
               }
             }
           } finally {
+            late = null;
             if (shown && tab != null) await driver.hide?.(tab).catch(() => {
             });
           }
@@ -5995,6 +6045,7 @@ product products print pdf qr media store stores package packages delivery deliv
           if (step3.delayMs) await driver.sleep(step3.delayMs);
           const since = driver.now();
           const from = need();
+          late = null;
           const r = await driver.click(from, { selector: step3.selector, clickable: step3.clickable, orText: step3.orText, text: step3.text, allFrames: step3.allFrames }, deny);
           if (r === "ok") {
             if (step3.follow === true && driver.followTab) {
@@ -6002,7 +6053,7 @@ product products print pdf qr media store stores package packages delivery deliv
               if (next != null) {
                 tab = next;
                 tabs2++;
-              }
+              } else late = { from, since };
             }
             return "next";
           }
@@ -6258,7 +6309,7 @@ product products print pdf qr media store stores package packages delivery deliv
     }
     const flow = await runBlock(plan.steps);
     if (typeof flow === "object") {
-      failure = { plan: name2, planVersion: version, stepId: flow.step.id, stepType: String(flow.step.do), code: flow.fail, detail: flow.detail };
+      failure = { plan: name2, planVersion: version, stepId: flow.step.id, stepType: String(flow.step.do), code: flow.fail, detail: [flow.detail, driver.notes?.()].filter(Boolean).join(" | ") };
       if (tab != null && driver.diag) {
         try {
           diag = await driver.diag(tab);
