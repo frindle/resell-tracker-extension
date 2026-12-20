@@ -41,6 +41,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.2
+
+- **Gift card captures find the issuer tab in any window.** When the gift card page opens in a different Chrome window from the run, the capture now adopts it instead of timing out.
+
 ### 2.3.1
 
 - **Gift card captures follow the issuer tab.** After "Get your gift card", the capture waits up to 30 seconds for the new tab and also matches it by site when Chrome does not link it to the Amazon tab. vcdelivery cards were timing out on the Amazon page.
