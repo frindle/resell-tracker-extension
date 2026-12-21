@@ -2117,6 +2117,8 @@ product products print pdf qr media store stores package packages delivery deliv
   // src/background/realClick.ts
   var DETACH_IDLE_MS = 15e3;
   var tabs = /* @__PURE__ */ new Map();
+  var lastErr = "";
+  var realClickError = () => lastErr;
   var sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
   function available() {
     return typeof chrome !== "undefined" && typeof chrome.debugger?.attach === "function";
@@ -2146,6 +2148,7 @@ product products print pdf qr media store stores package packages delivery deliv
           st.attached = true;
           st.owned = false;
         } else {
+          lastErr = String(e?.message ?? e);
           tabs.delete(tabId);
           return false;
         }
@@ -2163,7 +2166,15 @@ product products print pdf qr media store stores package packages delivery deliv
     });
   }
   async function realClickAt(tabId, x, y) {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) return false;
+    lastErr = "";
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) {
+      lastErr = "bad-coords";
+      return false;
+    }
+    if (!available()) {
+      lastErr = "no-debugger";
+      return false;
+    }
     if (!await ensureAttached(tabId)) return false;
     const target = { tabId };
     const send2 = (params) => chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", params);
@@ -2174,7 +2185,8 @@ product products print pdf qr media store stores package packages delivery deliv
       await send2({ type: "mouseReleased", x, y, button: "left", buttons: 1, clickCount: 1 });
       scheduleDetach(tabId);
       return true;
-    } catch {
+    } catch (e) {
+      lastErr = String(e?.message ?? e);
       return false;
     }
   }
@@ -4352,11 +4364,11 @@ product products print pdf qr media store stores package packages delivery deliv
             return { flow: "next" };
           }
           const deadline = driver.now() + timing.waitMs;
-          let lastErr = null;
+          let lastErr2 = null;
           for (let tries = 0; ; tries++) {
             if (tries) {
               if (driver.now() >= deadline) {
-                if (lastErr) throw lastErr;
+                if (lastErr2) throw lastErr2;
                 return { ...notRead(), matched: "not-ready" };
               }
               await driver.sleep(timing.pollMs);
@@ -4364,9 +4376,9 @@ product products print pdf qr media store stores package packages delivery deliv
             let res = null;
             try {
               res = await driver.read(need(), spec);
-              lastErr = null;
+              lastErr2 = null;
             } catch (e) {
-              lastErr = e;
+              lastErr2 = e;
             }
             if (!res) continue;
             for (const [k, f] of Object.entries(step3.fields ?? {})) {
@@ -5795,7 +5807,17 @@ product products print pdf qr media store stores package packages delivery deliv
         const hit = loc.find((r) => r.status === "ok");
         clicked = hit ? `${hit.tag ?? "?"}${hit.hrefHost ? ">" + hit.hrefHost : ""}` : "";
         if (!hit) return loc.some((r) => r.status === "denied") ? "denied" : "none";
-        if (!spec.allFrames && hit.x != null && hit.y != null && await realClickAt(tab, hit.x, hit.y)) return "ok";
+        let how = "dom:frame";
+        if (!spec.allFrames && hit.x != null && hit.y != null) {
+          if (spec.follow) await this.show?.(tab);
+          const { x, y } = hit;
+          if (await realClickAt(tab, x, y) || spec.follow && await realClickAt(tab, x, y)) {
+            clicked += "/real";
+            return "ok";
+          }
+          how = `dom:${realClickError().slice(0, 60)}`;
+        }
+        clicked += `/${how}`;
         const again = await run(tab, p2Click, [spec, deny, true], spec.allFrames === true);
         return again.some((r) => r.status === "ok") ? "ok" : "none";
       },
@@ -6046,7 +6068,7 @@ product products print pdf qr media store stores package packages delivery deliv
           const since = driver.now();
           const from = need();
           late = null;
-          const r = await driver.click(from, { selector: step3.selector, clickable: step3.clickable, orText: step3.orText, text: step3.text, allFrames: step3.allFrames }, deny);
+          const r = await driver.click(from, { selector: step3.selector, clickable: step3.clickable, orText: step3.orText, text: step3.text, allFrames: step3.allFrames, follow: step3.follow }, deny);
           if (r === "ok") {
             if (step3.follow === true && driver.followTab) {
               const next = await driver.followTab(from, since, FOLLOW_MS).catch(() => null);

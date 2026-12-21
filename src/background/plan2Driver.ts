@@ -5,7 +5,7 @@ import type { Driver2 } from '../lib/plan2Run';
 import { p2Click, p2Fill, p2FindImage, p2Key, p2MarkEnd, p2Probe, p2Read, p2Scroll, p2Select, type P2ClickRes } from '../lib/plan2Page';
 import { mergeReads } from '../lib/plan2';
 import { downloadMatches, fetchBytesChecked, fetchDataChecked, type FetchLike } from '../lib/plan2Net';
-import { realClickAt, detachRealClick } from './realClick';
+import { realClickAt, realClickError, detachRealClick } from './realClick';
 import { printPagePdf } from './pagePdf';
 import { asPage, closePageWindow, forgetPages, openPageWindow, recalledPages, rememberPages, type OpenPage } from './pageWindow';
 import { planRunHeld } from '../lib/planGate';
@@ -140,7 +140,15 @@ export function chromeDriver2(base: string, headers: Record<string, string>, doF
       clicked = hit ? `${hit.tag ?? '?'}${hit.hrefHost ? '>' + hit.hrefHost : ''}` : '';
       if (!hit) return loc.some(r => r.status === 'denied') ? 'denied' : 'none';
       // A trusted click through the debugger for the top frame; the page's own click inside frames or when unavailable.
-      if (!spec.allFrames && hit.x != null && hit.y != null && await realClickAt(tab, hit.x, hit.y)) return 'ok';
+      let how = 'dom:frame';
+      if (!spec.allFrames && hit.x != null && hit.y != null) {
+        // A click that must open a tab needs a trusted gesture in a visible tab: bring it forward first, and try the real click twice before the untrusted DOM click (which a popup blocker drops).
+        if (spec.follow) await this.show?.(tab);
+        const { x, y } = hit;
+        if (await realClickAt(tab, x, y) || (spec.follow && await realClickAt(tab, x, y))) { clicked += '/real'; return 'ok'; }
+        how = `dom:${realClickError().slice(0, 60)}`;
+      }
+      clicked += `/${how}`;
       const again: P2ClickRes[] = await run(tab, p2Click, [spec, deny, true], spec.allFrames === true);
       return again.some(r => r.status === 'ok') ? 'ok' : 'none';
     },
