@@ -41,6 +41,11 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.5
+
+- **Gift card captures click like a person.** Before clicking a button that opens the gift card in a new tab, the capture brings its tab to the front and retries the real click once, so the new tab is no longer blocked.
+- **Failure notes show how the click was made.** A failed capture now says whether the click was real or a fallback, and why the real click failed (error text only).
+
 ### 2.3.4
 
 - **Gift card captures keep looking for the issuer tab.** A gift card page that opens late, or starts blank, is now picked up while the capture waits for the card instead of being dropped after the first 30 seconds.
