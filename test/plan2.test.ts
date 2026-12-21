@@ -294,6 +294,14 @@ test('interpreter 5: wait.show, click.follow, click.text and shoot validate with
   assert.deepEqual(ok(v5([{ id: 's', do: 'shoot', into: 'img' }])), { ok: true });
 });
 
+test('interpreter 6: click.front validates with minInterpreter 6 and is refused below it or in a bad form', () => {
+  assert.ok(INTERPRETER_VERSION >= 6);
+  const c = { id: 'c', do: 'click', clickable: 'Get card', front: true, follow: true, delayMs: 1500 };
+  assert.deepEqual(ok(v5([c], { minInterpreter: 6 })), { ok: true });
+  bad(v5([c]), /click\.front need minInterpreter 6/);
+  bad(v5([{ ...c, front: 'yes' }], { minInterpreter: 6 }), /true or false/);
+});
+
 test('interpreter 5: each new feature without minInterpreter 5 is refused, and bad forms are refused', () => {
   const noMin = (steps: unknown[]) => base({}, [{ id: 'o', do: 'open', url: 'https://shop.example.com/a' }, ...steps]);
   bad(noMin([{ id: 'w', do: 'wait', until: { exists: '#x' }, show: true }]), /wait\.show need minInterpreter 5/);

@@ -199,9 +199,11 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         return 'next';
       }
       case 'click': {
+        const from = need();
+        // front: the page comes forward first, so the control is found where it sits in a shown window; delayMs is the settle time.
+        if (step.front === true) await driver.show?.(from).catch(() => {});
         if (step.delayMs) await driver.sleep(step.delayMs);
         const since = driver.now();
-        const from = need();
         late = null;
         const r = await driver.click(from, { selector: step.selector, clickable: step.clickable, orText: step.orText, text: step.text, allFrames: step.allFrames, follow: step.follow }, deny);
         if (r === 'ok') {

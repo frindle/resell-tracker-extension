@@ -1363,7 +1363,7 @@
         elseCode();
         return;
       case "click":
-        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "text", "follow", "allFrames", "delayMs", "optional", "else"], w);
+        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "text", "follow", "front", "allFrames", "delayMs", "optional", "else"], w);
         if (!("selector" in raw || "clickable" in raw || "orText" in raw || "text" in raw)) bad(`${w} needs selector, clickable, orText or text`);
         if ("text" in raw) {
           rx(raw.text, `${w}.text`);
@@ -1372,6 +1372,10 @@
         if ("follow" in raw) {
           bool(raw.follow, `${w}.follow`);
           ctx.v5.add("click.follow");
+        }
+        if ("front" in raw) {
+          bool(raw.front, `${w}.front`);
+          ctx.v6.add("click.front");
         }
         if ("selector" in raw) str(raw.selector, `${w}.selector`);
         if ("clickable" in raw) str(raw.clickable, `${w}.clickable`);
@@ -1692,11 +1696,12 @@
       for (const k of ["steps", "runMs", "tabs"]) if (k in l) int(l[k], `limits.${k}`, 1, PLAN2_CAPS[k]);
     }
     if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
-    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0, posts: /* @__PURE__ */ new Set(), v5: /* @__PURE__ */ new Set() };
+    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0, posts: /* @__PURE__ */ new Set(), v5: /* @__PURE__ */ new Set(), v6: /* @__PURE__ */ new Set() };
     for (const s of raw.steps) step(s, ctx, { each: 0, loop: 0 });
     if (ctx.v5.size && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= SHOW_FOLLOW_SHOOT_INTERPRETER)) {
       bad(`${[...ctx.v5].join(", ")} need minInterpreter ${SHOW_FOLLOW_SHOOT_INTERPRETER} or higher`);
     }
+    if (ctx.v6.size && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= FRONT_INTERPRETER)) bad(`${[...ctx.v6].join(", ")} need minInterpreter ${FRONT_INTERPRETER} or higher`);
     const named = [...ctx.posts].find((e) => !LEGACY_ENDPOINTS.includes(e));
     if (named && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= NAMED_ENDPOINTS_INTERPRETER)) bad(`a post to "${named}" needs minInterpreter ${NAMED_ENDPOINTS_INTERPRETER} or higher`);
   }
@@ -1709,13 +1714,14 @@
       return { ok: false, reason: "plan could not be checked" };
     }
   }
-  var import_browser_polyfill_min7, INTERPRETER_VERSION, SHOW_FOLLOW_SHOOT_INTERPRETER, STEP_NAMES, CAPABILITIES, PLAN2_CAPS, SHOW_WAIT_MAX_MS, DEFAULT_IMAGE_BYTES, ENDPOINT_PREFIX, ENDPOINT_ALIASES, ENDPOINT_DENY, ENDPOINT_NAME_RE, LEGACY_ENDPOINTS, NAMED_ENDPOINTS_INTERPRETER, HOST_RE, LOCAL_SUFFIX, HOST_DENY_SUFFIXES, HOST_DENY_LABELS, HOST_DENY_WORDS, REF_RE, Bad, bad, MAX_STR, MAX_RX, ID_RE, NAME_RE2, CODE_RE, ATTRS, KEYS, FORMATS;
+  var import_browser_polyfill_min7, INTERPRETER_VERSION, SHOW_FOLLOW_SHOOT_INTERPRETER, FRONT_INTERPRETER, STEP_NAMES, CAPABILITIES, PLAN2_CAPS, SHOW_WAIT_MAX_MS, DEFAULT_IMAGE_BYTES, ENDPOINT_PREFIX, ENDPOINT_ALIASES, ENDPOINT_DENY, ENDPOINT_NAME_RE, LEGACY_ENDPOINTS, NAMED_ENDPOINTS_INTERPRETER, HOST_RE, LOCAL_SUFFIX, HOST_DENY_SUFFIXES, HOST_DENY_LABELS, HOST_DENY_WORDS, REF_RE, Bad, bad, MAX_STR, MAX_RX, ID_RE, NAME_RE2, CODE_RE, ATTRS, KEYS, FORMATS;
   var init_plan2 = __esm({
     "src/lib/plan2.ts"() {
       "use strict";
       import_browser_polyfill_min7 = __toESM(require_browser_polyfill_min(), 1);
-      INTERPRETER_VERSION = 5;
+      INTERPRETER_VERSION = 6;
       SHOW_FOLLOW_SHOOT_INTERPRETER = 5;
+      FRONT_INTERPRETER = 6;
       STEP_NAMES = [
         "open",
         "navigate",
