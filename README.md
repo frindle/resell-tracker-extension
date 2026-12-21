@@ -41,6 +41,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.6
+
+- **Plans decide when the page comes forward before a click.** A plan's click step can say `front: true`: the page is brought to the front before the button is found, and the step's `delayMs` gives it time to settle. The button is then found and clicked where it sits in a shown window. Interpreter version 6; a plan using it says `minInterpreter: 6`, so an older extension reports "too old" for that plan.
+
 ### 2.3.5
 
 - **Gift card captures click like a person.** Before clicking a button that opens the gift card in a new tab, the capture brings its tab to the front and retries the real click once, so the new tab is no longer blocked.

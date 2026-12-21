@@ -2915,8 +2915,9 @@ product products print pdf qr media store stores package packages delivery deliv
   };
 
   // src/lib/plan2.ts
-  var INTERPRETER_VERSION = 5;
+  var INTERPRETER_VERSION = 6;
   var SHOW_FOLLOW_SHOOT_INTERPRETER = 5;
+  var FRONT_INTERPRETER = 6;
   var STEP_NAMES = [
     "open",
     "navigate",
@@ -3399,7 +3400,7 @@ product products print pdf qr media store stores package packages delivery deliv
         elseCode();
         return;
       case "click":
-        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "text", "follow", "allFrames", "delayMs", "optional", "else"], w);
+        onlyKeys(raw, ["id", "do", "selector", "clickable", "orText", "text", "follow", "front", "allFrames", "delayMs", "optional", "else"], w);
         if (!("selector" in raw || "clickable" in raw || "orText" in raw || "text" in raw)) bad(`${w} needs selector, clickable, orText or text`);
         if ("text" in raw) {
           rx(raw.text, `${w}.text`);
@@ -3408,6 +3409,10 @@ product products print pdf qr media store stores package packages delivery deliv
         if ("follow" in raw) {
           bool(raw.follow, `${w}.follow`);
           ctx.v5.add("click.follow");
+        }
+        if ("front" in raw) {
+          bool(raw.front, `${w}.front`);
+          ctx.v6.add("click.front");
         }
         if ("selector" in raw) str(raw.selector, `${w}.selector`);
         if ("clickable" in raw) str(raw.clickable, `${w}.clickable`);
@@ -3728,11 +3733,12 @@ product products print pdf qr media store stores package packages delivery deliv
       for (const k of ["steps", "runMs", "tabs"]) if (k in l) int(l[k], `limits.${k}`, 1, PLAN2_CAPS[k]);
     }
     if (!Array.isArray(raw.steps) || !raw.steps.length) return bad("steps must be a non-empty list");
-    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0, posts: /* @__PURE__ */ new Set(), v5: /* @__PURE__ */ new Set() };
+    const ctx = { ids: /* @__PURE__ */ new Set(), inputs, vars: /* @__PURE__ */ new Set(), hosts, used: /* @__PURE__ */ new Set(), count: 0, posts: /* @__PURE__ */ new Set(), v5: /* @__PURE__ */ new Set(), v6: /* @__PURE__ */ new Set() };
     for (const s of raw.steps) step(s, ctx, { each: 0, loop: 0 });
     if (ctx.v5.size && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= SHOW_FOLLOW_SHOOT_INTERPRETER)) {
       bad(`${[...ctx.v5].join(", ")} need minInterpreter ${SHOW_FOLLOW_SHOOT_INTERPRETER} or higher`);
     }
+    if (ctx.v6.size && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= FRONT_INTERPRETER)) bad(`${[...ctx.v6].join(", ")} need minInterpreter ${FRONT_INTERPRETER} or higher`);
     const named = [...ctx.posts].find((e) => !LEGACY_ENDPOINTS.includes(e));
     if (named && !(typeof raw.minInterpreter === "number" && raw.minInterpreter >= NAMED_ENDPOINTS_INTERPRETER)) bad(`a post to "${named}" needs minInterpreter ${NAMED_ENDPOINTS_INTERPRETER} or higher`);
   }
@@ -6064,9 +6070,11 @@ product products print pdf qr media store stores package packages delivery deliv
           return "next";
         }
         case "click": {
+          const from = need();
+          if (step3.front === true) await driver.show?.(from).catch(() => {
+          });
           if (step3.delayMs) await driver.sleep(step3.delayMs);
           const since = driver.now();
-          const from = need();
           late = null;
           const r = await driver.click(from, { selector: step3.selector, clickable: step3.clickable, orText: step3.orText, text: step3.text, allFrames: step3.allFrames, follow: step3.follow }, deny);
           if (r === "ok") {

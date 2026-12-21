@@ -442,6 +442,16 @@ test('wait.show on a driver without show still waits (no crash)', async () => {
   assert.equal(r.result.failure?.code, 'wait-timeout');
 });
 
+test('click.front shows the page before the delay and the click; without it the click does not show the page', async () => {
+  class Order extends Fake5 { async sleep(ms: number) { this.events.push(`sleep:${ms}`); return super.sleep(ms); } async click(t: number, s: any, deny: string) { this.events.push(`click:${t}`); return super.click(t, s, deny); } }
+  const d = new Order({ conds: () => true });
+  await run(p5([OPEN, { id: 'c', do: 'click', clickable: 'Go', front: true, delayMs: 1500 }], { minInterpreter: 6 }), d);
+  assert.deepEqual(d.events.filter(e => /^(show|sleep:1500|click)/.test(e)), ['show:1', 'sleep:1500', 'click:1']);
+  const plain = new Order({ conds: () => true });
+  await run(p5([OPEN, { id: 'c', do: 'click', clickable: 'Go', delayMs: 1500 }]), plain);
+  assert.ok(!plain.events.some(e => e.startsWith('show')));
+});
+
 test('click.follow carries on in the tab the click opened; no new tab keeps the same tab; the text spec reaches the driver', async () => {
   const d = new Fake5({ conds: () => true });
   d.followFor = 7;

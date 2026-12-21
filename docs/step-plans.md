@@ -223,6 +223,12 @@ extension marks the plan unavailable and falls back to the built-in runner or "u
 - The click deny words now also include `redeem` and `apply to (your) balance`. They apply to clicks and fills only: a URL may still
   contain `/redeem` (an eGift link does).
 
+Interpreter 6 (a plan that uses it says `minInterpreter: 6`, which the validator insists on):
+
+- `click` with `front: true` brings the page to the front (as `wait.show` does) before the control is found, so it is found and
+  clicked where it sits in a shown window. `delayMs` is then the time the page gets to settle after coming forward. The page stays
+  in front after the click; the run's window closes with the run as usual.
+
 A mapped command's payload is the plan's inputs, so one command runs one plan on one set of typed values. A payload that holds a list
 (several links) cannot map; queue one command per link (or `RUN_PLAN` with the plan name and the link as an input). A plan cannot fetch a work list from the tracker (its own host is refused), so the tracker puts the values in the command.
 
