@@ -13,6 +13,9 @@ const DETACH_IDLE_MS = 15_000;
 
 type TabState = { attached: boolean; owned: boolean; idle?: ReturnType<typeof setTimeout> };
 const tabs = new Map<number, TabState>();
+// Why the last realClickAt returned false (an error message only, never page content), for failure notes.
+let lastErr = '';
+export const realClickError = (): string => lastErr;
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
 function available(): boolean {
@@ -39,7 +42,7 @@ async function ensureAttached(tabId: number): Promise<boolean> {
       // Already attached (by us earlier, or by the screenshot camera): use that attachment, but do
       // not claim ownership, so we never detach it.
       if (/already attached/i.test(String((e as Error)?.message ?? e))) { st.attached = true; st.owned = false; }
-      else { tabs.delete(tabId); return false; }
+      else { lastErr = String((e as Error)?.message ?? e); tabs.delete(tabId); return false; }
     }
   }
   scheduleDetach(tabId);
@@ -61,7 +64,9 @@ export async function detachRealClick(tabId: number): Promise<void> {
  * caller then does its synthetic click, so a false return never means no click happened.
  */
 export async function realClickAt(tabId: number, x: number, y: number): Promise<boolean> {
-  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) return false;
+  lastErr = '';
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) { lastErr = 'bad-coords'; return false; }
+  if (!available()) { lastErr = 'no-debugger'; return false; }
   if (!(await ensureAttached(tabId))) return false;
   const target: chrome.debugger.Debuggee = { tabId };
   const send = (params: Record<string, unknown>) =>
@@ -73,7 +78,8 @@ export async function realClickAt(tabId: number, x: number, y: number): Promise<
     await send({ type: 'mouseReleased', x, y, button: 'left', buttons: 1, clickCount: 1 });
     scheduleDetach(tabId);
     return true;
-  } catch {
+  } catch (e) {
+    lastErr = String((e as Error)?.message ?? e);
     return false;
   }
 }

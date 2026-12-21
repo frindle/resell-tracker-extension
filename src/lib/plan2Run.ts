@@ -203,7 +203,7 @@ export async function runPlan2(name: string, plan: Plan2, version: number, drive
         const since = driver.now();
         const from = need();
         late = null;
-        const r = await driver.click(from, { selector: step.selector, clickable: step.clickable, orText: step.orText, text: step.text, allFrames: step.allFrames }, deny);
+        const r = await driver.click(from, { selector: step.selector, clickable: step.clickable, orText: step.orText, text: step.text, allFrames: step.allFrames, follow: step.follow }, deny);
         if (r === 'ok') {
           // The click may have opened a tab (a portal link): carry on there. None opened: the same tab.
           if (step.follow === true && driver.followTab) { const next = await driver.followTab(from, since, FOLLOW_MS).catch(() => null); if (next != null) { tab = next; tabs++; } else late = { from, since }; }

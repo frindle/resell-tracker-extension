@@ -225,7 +225,7 @@ export interface ReadSpec2 {
   allFrames?: boolean;
 }
 /** `text`: a regex over the text of leaf elements (no child elements) of any tag, for controls that are not buttons or links. */
-export interface ClickSpec2 { selector?: string; clickable?: string; orText?: string; text?: string; allFrames?: boolean }
+export interface ClickSpec2 { selector?: string; clickable?: string; orText?: string; text?: string; allFrames?: boolean; follow?: boolean }
 /** Where a `shoot` photo ends: the bottom of the lowest element found (by selector, by label text, or by an exact value). */
 export interface ShootEnd { selector?: string; label?: string; text?: string }
 export interface ShootSpec { selector: string; to: ShootEnd[] }

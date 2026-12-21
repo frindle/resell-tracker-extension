@@ -96,3 +96,21 @@ test('followTab: a tab created blank, even with an opener that is not ours, is a
   assert.ok(!n.includes('secret') && !n.includes('/card'));
   await d.closeAll();
 });
+
+test('click with follow: brings the tab forward, retries the real click once, and notes show the DOM fallback and why', async () => {
+  const { log } = stub();
+  const c = (globalThis as any).chrome;
+  let attaches = 0;
+  c.debugger = { attach: async () => { attaches++; throw new Error('Cannot attach to this target'); }, detach: async () => {}, onDetach: { addListener: () => {} } };
+  c.scripting = { executeScript: async () => [{ result: { status: 'ok', tag: 'button', x: 5, y: 5 } }] };
+  const d = chromeDriver2('https://t.example.com', {}, fetch, ['shop.example.com']);
+  const tab = await d.open('https://shop.example.com/');
+  assert.equal(await d.click(tab, { clickable: 'Go', follow: true }, ''), 'ok');
+  assert.equal(attaches, 2);
+  assert.deepEqual(log.active, [7]);
+  assert.equal(d.notes!(), 'v9.9.9 click=button/dom:Cannot attach to this target tabs=none');
+  assert.equal(await d.click(tab, { clickable: 'Go' }, ''), 'ok');
+  assert.equal(attaches, 3);
+  assert.deepEqual(log.active, [7]);
+  await d.closeAll();
+});
