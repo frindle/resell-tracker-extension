@@ -8,7 +8,7 @@
 // During a Sync run the worker also asks this script to read the page now
 // (AMAZON_CAPTURE_NOW): a hidden page's timers are slowed by the browser, so
 // the timer below could fire after the run had given up on the page.
-import { classifyAmazonUrl, cleanDocumentHtml, hashString, isBlockedPage, byteLength, MAX_CLEAN_BYTES } from '../lib/amazonCapture';
+import { classifyAmazonUrl, cleanDocumentHtml, hashString, isBlockedPage, isPersonUrl, byteLength, MAX_CLEAN_BYTES } from '../lib/amazonCapture';
 import { mayReadNow, type CaptureState, type PokeReply } from '../lib/capturePoke';
 import { getScrape, initScrapeConfig } from '../lib/scrapeConfig';
 
@@ -46,7 +46,7 @@ function sendFailed(url: string) {
 function capture(): CaptureState {
   const url = location.href;
   const kind = classifyAmazonUrl(url);
-  if (isBlockedPage(document)) {
+  if (isPersonUrl(url) || isBlockedPage(document)) {
     // Nothing from the page is sent; the worker only learns "blocked" so a
     // Sync now run can stop and leave the tab for the user.
     console.log('[Resell Tracker] Amazon page looks like a sign-in or block page; nothing sent.');
@@ -109,7 +109,8 @@ initScrapeConfig().then(() => {
 chrome.runtime.onMessage.addListener((msg: { type?: string; force?: boolean; forceAny?: boolean } | undefined, _sender, sendResponse) => {
   if (msg?.type !== 'AMAZON_CAPTURE_NOW') return undefined;
   const reply = (state: PokeReply['state']): PokeReply => ({ state, pageId: PAGE_ID, path: location.pathname });
-  if (location.href === lastHandledUrl && lastState) { sendResponse(reply(lastState)); return undefined; }
+  // A blocked page is looked at again on every ask: a person may be getting through it.
+  if (location.href === lastHandledUrl && lastState && lastState !== 'blocked') { sendResponse(reply(lastState)); return undefined; }
   if (!cfgReady) { sendResponse(reply('busy')); return undefined; }
   const ready = mayReadNow({ readyState: document.readyState, quietForMs: Date.now() - lastMutationAt, quietMs: quietMs(), force: msg.force, forceAny: msg.forceAny });
   if (!ready) { sendResponse(reply('busy')); return undefined; }

@@ -27,6 +27,11 @@ export function classifyAmazonUrl(rawUrl: string): AmazonPageKind | null {
   return null;
 }
 
+/** True for the addresses Amazon uses for checks and sign-in steps (/checkpoint/, /ap/, /errors/): only a person gets past them. */
+export function isPersonUrl(rawUrl: string): boolean {
+  try { return getScrape('amazon').regex('personPath').test(new URL(rawUrl).pathname); } catch { return false; }
+}
+
 /** True for sign-in pages, CAPTCHA pages and the agent-block interstitial. Nothing is sent for these. */
 export function isBlockedPage(doc: Document): boolean {
   // Every signed-in Amazon page carries a hidden <form id="ap_navbar_form"
