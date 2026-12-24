@@ -4,7 +4,8 @@ import { ensureTrackerScriptRegistered } from '../lib/tracker-script';
 import { handleCapture, flushQueue, getCaptureStatus, getLastRun } from './amazonCapture';
 import { startAmazonRun, startTrackingRun, startVisitRun, closeOrphanRunTab, notifyOutcome, notePage, isRunTab, isTrackRunTab, amazonRunActive } from './amazonRun';
 import { runCarrierItems, parseCarrierPayload, carrierRunActive, closeOrphanCarrierPage } from './carrierRun';
-import { openPageWindow } from './pageWindow';
+import { createCbmScraper } from './cbmScrape';
+import { refreshPortalRates, parseRefreshPayload, type RefreshReport } from '../lib/portalRefresh';
 import { runEgiftOrder, egiftRunActive } from './egiftRun';
 import { runEgiftPlan } from './egiftPlan';
 import { closeOrphanPlanPages } from './plan2Driver';
@@ -537,11 +538,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
         } catch { ok = false; }
       }
-      const resolve = pendingCbmScrapes.get(merchant);
-      if (resolve) {
-        pendingCbmScrapes.delete(merchant);
-        resolve(ok, rateCount);
-      }
+      cbm.done(merchant, ok, rateCount);
       if (tabId) chrome.tabs.remove(tabId).catch(() => {});
     })();
     return;
@@ -886,7 +883,15 @@ async function pollAndExecuteCommands() {
       } else if (cmd.type === 'SYNC_WALMART') result = await runSyncCommand('Walmart');
       else if (cmd.type === 'SYNC_BIGSKY') result = await runSyncCommand('BigSkyBuyers');
       else if (cmd.type === 'SCRAPE_CBM') result = await runScrapeCbm(base, headers, cmd.payload);
-      else {
+      else if (cmd.type === 'REFRESH_PORTAL_RATES') {
+        const merchants = parseRefreshPayload(cmd.payload);
+        if (!merchants) { await patchCommand(base, cmd.id, 'failed', headers, { error: 'bad payload' }); continue; }
+        const report = await runRefreshPortalRates(merchants);
+        // Some pages read is 'done'; none read (and at least one tried) is 'failed', with the same per-merchant counts.
+        const status = report.refreshed > 0 || report.failed === 0 ? 'done' : 'failed';
+        await patchCommand(base, cmd.id, status, headers, status === 'failed' ? { ...report, error: 'no store page could be read' } : report);
+        continue;
+      } else {
         // A type this build does not know (the tracker is newer): say so instead of a blank "done".
         await patchCommand(base, cmd.id, 'failed', headers, { error: `unknown command ${String(cmd.type).slice(0, 40)}: reload or update the extension` });
         continue;
@@ -940,8 +945,19 @@ async function runSyncCommand(platform: string): Promise<unknown> {
   });
 }
 
-// Pending CBM scrapes: maps merchant → resolve function
-const pendingCbmScrapes = new Map<string, (ok: boolean, count: number) => void>();
+// Cashback Monitor store pages, each read in a page window of its own (src/background/cbmScrape.ts).
+const cbm = createCbmScraper();
+
+/** REFRESH_PORTAL_RATES: the named merchants' store pages, a few seconds apart; each page's rates are posted by CBM_SCRAPE_DONE. */
+async function runRefreshPortalRates(merchants: string[]): Promise<RefreshReport> {
+  await initScrapeConfig();
+  const S = getScrape('cashbackmonitor');
+  return refreshPortalRates(merchants, {
+    storeUrl: m => cbmStoreUrl(m, S),
+    scrape: (m, url) => cbm.scrape(m, url, S.timeoutsMs.scrapeMs),
+    sleep: ms => new Promise<void>(r => setTimeout(r, ms)),
+  });
+}
 
 async function runScrapeCbm(trackerBase: string, headers: Record<string, string>, rawPayload: string | null): Promise<unknown> {
   // Get merchant list: prefer command payload, fall back to /api/bfmr/vendors
@@ -959,42 +975,12 @@ async function runScrapeCbm(trackerBase: string, headers: Record<string, string>
 
   // Open CBM page for each merchant sequentially, wait for content script to report back
   await initScrapeConfig();
-  const cbm = getScrape('cashbackmonitor');
+  const S = getScrape('cashbackmonitor');
   for (const merchant of merchants) {
-    const url = cbmStoreUrl(merchant, cbm);
+    const url = cbmStoreUrl(merchant, S);
     if (!url) { results.push({ merchant, ok: false, rateCount: 0 }); continue; }
-
-    const result = await new Promise<{ ok: boolean; rateCount: number }>(resolve => {
-      let openedTabId: number | undefined;
-      let settled = false;
-      const settle = (val: { ok: boolean; rateCount: number }) => {
-        if (settled) return;
-        settled = true;
-        resolve(val);
-      };
-
-      const timeoutId = setTimeout(() => {
-        pendingCbmScrapes.delete(merchant);
-        if (openedTabId) chrome.tabs.remove(openedTabId).catch(() => {});
-        settle({ ok: false, rateCount: 0 });
-      }, cbm.timeoutsMs.scrapeMs);
-
-      pendingCbmScrapes.set(merchant, (ok, rateCount) => {
-        clearTimeout(timeoutId);
-        settle({ ok, rateCount });
-      });
-
-      // A window of its own: the run is unattended and the browser may have no window open.
-      openPageWindow(url)
-        .then(page => { if (page.tabId) openedTabId = page.tabId; })
-        .catch(() => {
-          clearTimeout(timeoutId);
-          pendingCbmScrapes.delete(merchant);
-          settle({ ok: false, rateCount: 0 });
-        });
-    });
-
-    results.push({ merchant, ...result });
+    const r = await cbm.scrape(merchant, url, S.timeoutsMs.scrapeMs);
+    results.push({ merchant, ok: r.ok, rateCount: r.rateCount });
   }
 
   return { merchants: results };

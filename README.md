@@ -41,6 +41,11 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.7
+
+- **Amazon check pages wait for you, in front.** When Amazon shows a sign-in, CAPTCHA or "continue" page (`/checkpoint/`, `/ap/`, `/errors/`), the run brings that page to the front and waits up to 10 minutes. Click through it and the run carries on by itself. It used to stop at once and leave the page in a minimized window, or close it (#95).
+- **The tracker's daily portal-rate refresh works.** The extension now knows `REFRESH_PORTAL_RATES`: it reads each named merchant's Cashback Monitor page, a few seconds apart. The tracker has been sending the command, and every run failed with "unknown command".
+
 ### 2.3.6
 
 - **Plans decide when the page comes forward before a click.** A plan's click step can say `front: true`: the page is brought to the front before the button is found, and the step's `delayMs` gives it time to settle. The button is then found and clicked where it sits in a shown window. Interpreter version 6; a plan using it says `minInterpreter: 6`, so an older extension reports "too old" for that plan.

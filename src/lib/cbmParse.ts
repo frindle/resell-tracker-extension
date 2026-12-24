@@ -70,5 +70,6 @@ export function merchantFromPath(pathname: string, S: ResolvedScrape): string | 
 /** The store page the background opens for a merchant (urls.store with {slug} and {vendor}), or '' when it is not on the site. */
 export function cbmStoreUrl(merchant: string, S: ResolvedScrape): string {
   const slug = merchant.toLowerCase().replace(/\s+/g, '-').replace(S.regex('slugDrop', 'g'), '');
+  if (!slug.replace(/-/g, '')) return '';
   return S.url('store', CBM_DOMAIN, { slug, vendor: encodeURIComponent(merchant) });
 }
