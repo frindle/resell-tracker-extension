@@ -238,6 +238,7 @@ product products print pdf qr media store stores package packages delivery deliv
         patterns: {
           agentBlock: "unauthorized AI agent|violates Amazon'?s Conditions of Use|automated access",
           refSuffix: "\\/ref=[^/]*\\/?$",
+          personPath: "^/(?:checkpoint|ap|errors)/",
           ordersPath: "^(?:/your-orders/orders|/gp/css/order-history|/gp/your-account/order-history)$",
           detailPath: "^(?:/gp/your-account/order-details|/your-orders/order-details|/gp/css/order-details|/gp/css/summary/edit\\.html)$",
           trackingPath: "^(?:/progress-tracker/package(?:/.*)?|/gp/your-account/ship-track|/gp/css/shiptrack/view\\.html)$"
@@ -1191,6 +1192,196 @@ product products print pdf qr media store stores package packages delivery deliv
     return typeof pageId === "string" && !!pageId && pageId === stalePageId;
   }
 
+  // src/lib/egiftCommand.ts
+  var EGIFT_HOSTS = ["www.memberedelivery.com"];
+  var MAX_CARDS = 50;
+  var BOT_HOLD_MS = 10 * 6e4;
+  function botHold(waitMs2, now, holdMs = BOT_HOLD_MS) {
+    let deadline = now + waitMs2;
+    let since = null;
+    let passed = false;
+    return {
+      get deadline() {
+        return deadline;
+      },
+      get held() {
+        return since != null;
+      },
+      /** One page read: `bot` is whether it shows a bot check. True only the first time one shows. */
+      seen(bot, t) {
+        if (bot) {
+          const first = since == null;
+          if (first) since = t;
+          deadline = Math.max(deadline, since + holdMs);
+          return first;
+        }
+        if (since != null && !passed) {
+          passed = true;
+          deadline = t + waitMs2;
+        }
+        return false;
+      }
+    };
+  }
+  function egiftErrorCode(step3, err) {
+    const m = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+    const kind = /chrome-error:|error page/i.test(m) ? "error-page" : /cannot access|permission/i.test(m) ? "permission" : /no tab with id|tab was closed|tabs cannot be edited/i.test(m) ? "tab-gone" : /frame with id|frame was removed|navigat/i.test(m) ? "navigated" : /failed to fetch|networkerror|load failed/i.test(m) ? "network" : null;
+    return kind ? `error-${step3}-${kind}` : `error-${step3}`;
+  }
+  function parseEgiftPayload(raw, userId) {
+    let p;
+    try {
+      p = JSON.parse(raw ?? "null");
+    } catch {
+      return { error: "bad payload" };
+    }
+    if (!p || typeof p !== "object") return { error: "bad payload" };
+    if (userId && p.userId != null && String(p.userId) !== String(userId)) return { error: "command is for another user" };
+    const orderId = Number(p.orderId);
+    if (typeof p.orderId === "boolean" || p.orderId === null || !Number.isInteger(orderId) || orderId <= 0) return { error: "bad payload" };
+    if (p.runner != null && p.runner !== "plan" && p.runner !== "builtin") return { error: "bad payload" };
+    if (p.dryRun != null && typeof p.dryRun !== "boolean") return { error: "bad payload" };
+    const plan = p.runner === "plan";
+    if (p.dryRun === true && !plan) return { error: "dryRun needs the plan runner" };
+    return { orderId, ...plan ? { runner: "plan" } : {}, ...plan && p.dryRun === true ? { dryRun: true } : {} };
+  }
+  function isAllowedEgiftLink(raw, hosts = EGIFT_HOSTS) {
+    if (typeof raw !== "string") return false;
+    let u;
+    try {
+      u = new URL(raw);
+    } catch {
+      return false;
+    }
+    return u.protocol === "https:" && hosts.includes(u.hostname.toLowerCase()) && !u.username && !u.password && !!u.searchParams.get("login");
+  }
+  function parseEgiftInfo(body) {
+    const b = body;
+    if (!b || typeof b.link !== "string" || typeof b.email !== "string") return null;
+    const email = b.email.trim();
+    return b.link && email ? { link: b.link, email } : null;
+  }
+  var DEFAULT_PATTERNS = {
+    code: /\bCode:\s*([A-Za-z0-9-]{4,64})/,
+    pin: /\bPIN:\s*([A-Za-z0-9]{2,32})/i,
+    sequence: /\b(\d{1,3})\s+of\s+(\d{1,3})\b/i,
+    amount: /\$\s?(\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\d+(?:\.\d{2})?)/,
+    codeValue: /^[A-Za-z0-9][A-Za-z0-9 -]{2,62}[A-Za-z0-9]$/,
+    pinValue: /^[A-Za-z0-9]{2,32}$/
+  };
+  function amountOf(text, re) {
+    const amt = re.exec(text)?.[1];
+    const value = amt ? Number(amt.replace(/,/g, "")) : NaN;
+    return Number.isFinite(value) && value > 0 && value <= 1e4 ? value : null;
+  }
+  function readCard(page, pats = {}) {
+    const p = { ...DEFAULT_PATTERNS, ...pats };
+    const text = page.text ?? "";
+    const cell = (v, ok) => {
+      const t = (v ?? "").trim().replace(/\s+/g, " ");
+      return t && ok.test(t) ? t : null;
+    };
+    const code3 = cell(page.code, p.codeValue) ?? p.code.exec(text)?.[1] ?? null;
+    if (!code3) return null;
+    const pin = cell(page.pin, p.pinValue) ?? p.pin.exec(text)?.[1] ?? null;
+    const seq = p.sequence.exec(page.counter ?? "") ?? p.sequence.exec(text);
+    return {
+      index: seq ? Number(seq[1]) : 1,
+      total: seq ? Number(seq[2]) : 1,
+      code: code3,
+      pin,
+      value: amountOf(text, p.amount)
+    };
+  }
+  var TITLE_EDGE = /^[\s\-–—:|,.]+|[\s\-–—:|,.]+$/g;
+  var TITLE_SUFFIX = /(?:^|\s)(?:e-?gifts?|gifts?|cards?|digital|codes?)$/i;
+  var TITLE_PREFIX = /^(?:e-?gifts?|digital)(?:\s+(?:gift\s+)?cards?)?\b/i;
+  function titleMerchant(part) {
+    let s = part.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").replace(TITLE_EDGE, "");
+    for (let i = 0; i < 4 && TITLE_SUFFIX.test(s); i++) s = s.replace(TITLE_SUFFIX, "").replace(TITLE_EDGE, "");
+    s = s.replace(TITLE_PREFIX, "").replace(TITLE_EDGE, "");
+    return /[A-Za-z]/.test(s) ? s.slice(0, 80) : "";
+  }
+  function parseCardTitle(title, amount = DEFAULT_PATTERNS.amount) {
+    const t = (title ?? "").replace(/\s+/g, " ").trim();
+    const re = new RegExp(amount.source, amount.flags.replace("g", ""));
+    const m = re.exec(t);
+    if (!m) return null;
+    const value = amountOf(m[0], re);
+    if (value == null) return null;
+    const merchant = titleMerchant(t.slice(0, m.index)) || titleMerchant(t.slice(m.index + m[0].length));
+    return merchant ? { merchant, value } : null;
+  }
+  function titleFor(titles, index, total, amount) {
+    const parsed = titles.map((t) => parseCardTitle(t, amount));
+    if (parsed.length === total) return parsed[index - 1] ?? null;
+    const first = parsed[0];
+    if (!first) return null;
+    return parsed.every((p) => p && p.merchant.toLowerCase() === first.merchant.toLowerCase() && p.value === first.value) ? first : null;
+  }
+  function egiftPostBody(orderId, card, extra = {}) {
+    const body = { orderId, cardNumber: card.code };
+    if (card.pin) body.pin = card.pin;
+    if (extra.title) {
+      body.merchant = extra.title.merchant;
+      body.value = extra.title.value;
+    } else if (card.value != null) body.value = card.value;
+    if (extra.image) body.image = extra.image;
+    return body;
+  }
+  function egiftReport(cards, saved, failure, opened, counts = {}) {
+    const via = { ...opened ? { opened } : {}, ...counts };
+    if (!failure && cards > 0 && saved === cards) return { status: "done", result: { cards, saved, ...via } };
+    return { status: "failed", result: { cards, saved, error: failure ?? "no-cards", ...via } };
+  }
+
+  // src/lib/pageHold.ts
+  function createPageWait(waitMs2, now, stalePageId = null, holdMs = BOT_HOLD_MS) {
+    const hold = botHold(waitMs2, now, holdMs);
+    let judge = createPokeJudge(stalePageId);
+    let atCheck = false;
+    let reopened = false;
+    let from = now;
+    const blocked = (t) => {
+      atCheck = true;
+      from = t;
+      return hold.seen(true, t) ? { do: "front" } : null;
+    };
+    return {
+      get deadline() {
+        return hold.deadline;
+      },
+      get held() {
+        return hold.held;
+      },
+      /** How long the page now showing has had to load. Time spent at a check does not count, or the page after it would be read half-built. */
+      age: (t) => t - from,
+      pageId: () => judge.pageId(),
+      blocked,
+      /** One answer from the page. */
+      reply(raw, t) {
+        const r = parsePokeReply(raw);
+        const outcome = judge.reply(raw);
+        if (!r || judge.pageId() !== r.pageId) return null;
+        if (r.state === "blocked") return blocked(t);
+        if (r.state === "busy") return null;
+        atCheck = false;
+        hold.seen(false, t);
+        if (!outcome) return null;
+        if (!hold.held) return { do: "end", outcome };
+        if (!reopened) {
+          reopened = true;
+          from = t;
+          judge = createPokeJudge(r.pageId);
+          return { do: "reopen" };
+        }
+        return { do: "end", outcome: { kind: "blocked" } };
+      },
+      /** The outcome when the deadline passes. */
+      timedOut: (note) => atCheck ? { kind: "blocked" } : { kind: "timeout", note: note ?? judge.note() }
+    };
+  }
+
   // src/background/pageWindow.ts
   var store = () => chrome.storage.session ?? chrome.storage.local;
   async function openPageWindow(url) {
@@ -1245,6 +1436,56 @@ product products print pdf qr media store stores package packages delivery deliv
     return { windowId: typeof r.windowId === "number" ? r.windowId : void 0, tabId: typeof r.tabId === "number" ? r.tabId : void 0 };
   }
 
+  // src/background/attention.ts
+  var BASE = "http://127.0.0.1:5931";
+  var SOURCE = "resell-tracker-extension";
+  function challengeRect() {
+    const sel = 'iframe[src*="hcaptcha"],iframe[src*="recaptcha"],iframe[src*="challenges.cloudflare.com"],iframe[src*="_Incapsula_Resource"],iframe[src*="captcha"],.cf-turnstile,.g-recaptcha,.h-captcha,#px-captcha';
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    return {
+      x: Math.round(window.screenX + r.left),
+      y: Math.round(window.screenY + (window.outerHeight - window.innerHeight) + r.top),
+      w: Math.round(r.width),
+      h: Math.round(r.height)
+    };
+  }
+  function post(path, body) {
+    return Promise.resolve().then(() => fetch(`${BASE}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(2e3) })).then(() => {
+    }, () => {
+    });
+  }
+  var lastNotify = Promise.resolve();
+  function notifyAttention(tabId) {
+    return lastNotify = send(tabId);
+  }
+  async function send(tabId) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      const host = new URL(tab.url ?? "").hostname.toLowerCase();
+      if (!host) return;
+      const rect = (await chrome.scripting.executeScript({ target: { tabId }, func: challengeRect }).catch(() => null))?.[0]?.result ?? null;
+      await post("/attention", rect ? { source: SOURCE, host, rect } : { source: SOURCE, host });
+    } catch {
+    }
+  }
+  function clearAttention() {
+    return lastNotify.then(() => post("/attention/clear", { source: SOURCE }));
+  }
+
+  // src/background/tabFront.ts
+  async function bringToFront(tabId, ownWindowId) {
+    const t = await chrome.tabs.update(tabId, { active: true });
+    if (t?.windowId == null) return;
+    let own = ownWindowId != null && ownWindowId === t.windowId;
+    if (!own) own = (await chrome.windows.get(t.windowId).catch(() => null))?.state === "minimized";
+    await chrome.windows.update(t.windowId, own ? { focused: true, state: "normal" } : { focused: true }).catch(() => {
+    });
+    void notifyAttention(tabId);
+  }
+
   // src/background/amazonRun.ts
   var waitMs = () => getScrape("amazon").timeoutsMs.runWaitMs;
   var pending = /* @__PURE__ */ new Map();
@@ -1289,18 +1530,15 @@ product products print pdf qr media store stores package packages delivery deliv
       const rec = got[RUN_TAB_KEY];
       if (!rec) return;
       await forgetRunTab();
-      if (typeof rec.windowId === "number") await chrome.windows.remove(rec.windowId).catch(() => {
-      });
-      else if (typeof rec.tabId === "number") await chrome.tabs.remove(rec.tabId).catch(() => {
-      });
+      await closePageWindow(asPage(rec));
       await saveRun("stopped early; tab closed", "error");
     } catch {
     }
   }
-  function expect(tabId) {
+  function expect(tabId, url) {
     return new Promise((resolve) => {
-      const started = Date.now();
-      const judge = createPokeJudge(lastPageId);
+      const wait = createPageWait(waitMs(), Date.now(), lastPageId);
+      let t;
       seenPageId = null;
       let settled = false;
       let poke = null;
@@ -1309,35 +1547,52 @@ product products print pdf qr media store stores package packages delivery deliv
         settled = true;
         clearTimeout(t);
         if (poke) clearTimeout(poke);
-        if (pending.get(tabId) === done) pending.delete(tabId);
-        lastPageId = pageId ?? judge.pageId() ?? seenPageId ?? lastPageId;
+        if (pending.get(tabId) === land) pending.delete(tabId);
+        if (wait.held) void clearAttention();
+        lastPageId = pageId ?? wait.pageId() ?? seenPageId ?? lastPageId;
         resolve(o);
       };
-      const t = setTimeout(() => {
-        chrome.tabs.get(tabId).then((tab) => done({ kind: "timeout", note: tab.status === "loading" ? "the tab was still loading" : judge.note() })).catch(() => done({ kind: "timeout", note: judge.note() }));
-      }, waitMs());
+      const arm = () => {
+        clearTimeout(t);
+        t = setTimeout(() => {
+          chrome.tabs.get(tabId).then((tab) => done(wait.timedOut(tab.status === "loading" ? "the tab was still loading" : void 0))).catch(() => done(wait.timedOut()));
+        }, Math.max(0, wait.deadline - Date.now()));
+      };
+      const act = (step3) => {
+        if (settled) return;
+        if (step3?.do === "end") {
+          done(step3.outcome);
+          return;
+        }
+        if (step3?.do === "front") void bringToFront(tabId, runWindowId ?? void 0).catch(() => {
+        });
+        if (step3?.do === "reopen") void chrome.tabs.update(tabId, { url }).catch(() => {
+        });
+        arm();
+      };
+      const land = (o, pageId) => {
+        if (o.kind === "blocked") act(wait.blocked(Date.now()));
+        else done(o, pageId);
+      };
+      arm();
       const ask = async () => {
         poke = null;
         let answer = null;
-        const elapsed = Date.now() - started;
+        const elapsed = wait.age(Date.now());
         try {
           answer = await chrome.tabs.sendMessage(tabId, { type: "AMAZON_CAPTURE_NOW", force: shouldForce(elapsed), forceAny: shouldForceAny(elapsed) });
         } catch {
         }
         if (settled) return;
-        const outcome = judge.reply(answer);
-        if (outcome) {
-          done(outcome);
-          return;
-        }
-        poke = setTimeout(ask, POKE_EVERY_MS);
+        act(wait.reply(answer, Date.now()));
+        if (!settled) poke = setTimeout(ask, POKE_EVERY_MS);
       };
       poke = setTimeout(ask, POKE_FIRST_MS);
-      pending.set(tabId, done);
+      pending.set(tabId, land);
       const e = early.get(tabId);
       if (e) {
         early.delete(tabId);
-        done(e.outcome, e.pageId);
+        land(e.outcome, e.pageId);
       }
     });
   }
@@ -1376,13 +1631,13 @@ product products print pdf qr media store stores package packages delivery deliv
       runTabId = tab.id;
       lastPageId = null;
       early.delete(tab.id);
-      waiter = expect(tab.id);
+      waiter = expect(tab.id, url);
       await rememberRunTab(tab.id, runWindowId);
       return tab.id;
     },
     async navigate(tabId, url) {
       early.delete(tabId);
-      waiter = expect(tabId);
+      waiter = expect(tabId, url);
       await chrome.tabs.update(tabId, background ? { url } : { url, active: true });
     },
     async waitForOutcome() {
@@ -1390,8 +1645,7 @@ product products print pdf qr media store stores package packages delivery deliv
     },
     async closeTab(tabId) {
       await captureDiag(tabId);
-      if (runWindowId !== null) await chrome.windows.remove(runWindowId);
-      else await chrome.tabs.remove(tabId);
+      await closePageWindow({ tabId });
     },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     fetchVisits: fetchVisitPlan
@@ -1643,147 +1897,82 @@ product products print pdf qr media store stores package packages delivery deliv
     return { ok: done > 0, done, failed, lastNote: joinNotes(notes) };
   }
 
-  // src/lib/egiftCommand.ts
-  var EGIFT_HOSTS = ["www.memberedelivery.com"];
-  var MAX_CARDS = 50;
-  var BOT_HOLD_MS = 10 * 6e4;
-  function botHold(waitMs2, now, holdMs = BOT_HOLD_MS) {
-    let deadline = now + waitMs2;
-    let since = null;
-    let passed = false;
-    return {
-      get deadline() {
-        return deadline;
-      },
-      get held() {
-        return since != null;
-      },
-      /** One page read: `bot` is whether it shows a bot check. True only the first time one shows. */
-      seen(bot, t) {
-        if (bot) {
-          const first = since == null;
-          if (first) since = t;
-          deadline = Math.max(deadline, since + holdMs);
-          return first;
-        }
-        if (since != null && !passed) {
-          passed = true;
-          deadline = t + waitMs2;
-        }
-        return false;
+  // src/background/cbmScrape.ts
+  function createCbmScraper(deps2 = { open: openPageWindow, close: closePageWindow }) {
+    const pending2 = /* @__PURE__ */ new Map();
+    function scrape(merchant, url, timeoutMs) {
+      return new Promise((resolve) => {
+        let page;
+        let settled = false;
+        const finish = (o) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          pending2.delete(merchant);
+          if (page) deps2.close(page).catch(() => {
+          });
+          resolve(o);
+        };
+        const timer = setTimeout(() => finish({ ok: false, rateCount: 0, note: "page did not report in time" }), timeoutMs);
+        pending2.set(merchant, (ok, rateCount) => finish({ ok, rateCount, note: ok ? void 0 : "could not post rates to the tracker" }));
+        deps2.open(url).then((p) => {
+          page = p;
+          if (settled) deps2.close(p).catch(() => {
+          });
+        }).catch((e) => finish({ ok: false, rateCount: 0, note: `page did not open: ${String(e).slice(0, 80)}` }));
+      });
+    }
+    function done(merchant, ok, count) {
+      pending2.get(merchant)?.(ok, count);
+    }
+    return { scrape, done };
+  }
+
+  // src/lib/portalRefresh.ts
+  var REFRESH_GAP_MS = 4e3;
+  var MAX_MERCHANTS = 40;
+  function parseRefreshPayload(payloadJson) {
+    let p = null;
+    try {
+      p = payloadJson ? JSON.parse(payloadJson) : null;
+    } catch {
+      p = null;
+    }
+    if (!p || !Array.isArray(p.merchants)) return null;
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const m of p.merchants) {
+      const name2 = typeof m === "string" ? m.trim().slice(0, 80) : "";
+      if (seen.has(name2.toLowerCase())) continue;
+      seen.add(name2.toLowerCase());
+      out.push(name2);
+    }
+    return out.slice(0, MAX_MERCHANTS);
+  }
+  async function refreshPortalRates(merchants, d) {
+    const items = [];
+    let opened = 0;
+    for (const merchant of merchants) {
+      const url = merchant ? d.storeUrl(merchant) : "";
+      if (!url) {
+        items.push({ merchant, status: "skipped", rateCount: 0, note: "unknown merchant: no store page" });
+        continue;
       }
-    };
-  }
-  function egiftErrorCode(step3, err) {
-    const m = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-    const kind = /chrome-error:|error page/i.test(m) ? "error-page" : /cannot access|permission/i.test(m) ? "permission" : /no tab with id|tab was closed|tabs cannot be edited/i.test(m) ? "tab-gone" : /frame with id|frame was removed|navigat/i.test(m) ? "navigated" : /failed to fetch|networkerror|load failed/i.test(m) ? "network" : null;
-    return kind ? `error-${step3}-${kind}` : `error-${step3}`;
-  }
-  function parseEgiftPayload(raw, userId) {
-    let p;
-    try {
-      p = JSON.parse(raw ?? "null");
-    } catch {
-      return { error: "bad payload" };
+      if (opened++ > 0) await d.sleep(d.gapMs ?? REFRESH_GAP_MS);
+      try {
+        const r = await d.scrape(merchant, url);
+        if (r.ok) items.push({ merchant, status: "ok", rateCount: r.rateCount });
+        else items.push({ merchant, status: "failed", rateCount: 0, note: r.note ?? "failed" });
+      } catch (e) {
+        items.push({ merchant, status: "failed", rateCount: 0, note: String(e).slice(0, 100) });
+      }
     }
-    if (!p || typeof p !== "object") return { error: "bad payload" };
-    if (userId && p.userId != null && String(p.userId) !== String(userId)) return { error: "command is for another user" };
-    const orderId = Number(p.orderId);
-    if (typeof p.orderId === "boolean" || p.orderId === null || !Number.isInteger(orderId) || orderId <= 0) return { error: "bad payload" };
-    if (p.runner != null && p.runner !== "plan" && p.runner !== "builtin") return { error: "bad payload" };
-    if (p.dryRun != null && typeof p.dryRun !== "boolean") return { error: "bad payload" };
-    const plan = p.runner === "plan";
-    if (p.dryRun === true && !plan) return { error: "dryRun needs the plan runner" };
-    return { orderId, ...plan ? { runner: "plan" } : {}, ...plan && p.dryRun === true ? { dryRun: true } : {} };
-  }
-  function isAllowedEgiftLink(raw, hosts = EGIFT_HOSTS) {
-    if (typeof raw !== "string") return false;
-    let u;
-    try {
-      u = new URL(raw);
-    } catch {
-      return false;
-    }
-    return u.protocol === "https:" && hosts.includes(u.hostname.toLowerCase()) && !u.username && !u.password && !!u.searchParams.get("login");
-  }
-  function parseEgiftInfo(body) {
-    const b = body;
-    if (!b || typeof b.link !== "string" || typeof b.email !== "string") return null;
-    const email = b.email.trim();
-    return b.link && email ? { link: b.link, email } : null;
-  }
-  var DEFAULT_PATTERNS = {
-    code: /\bCode:\s*([A-Za-z0-9-]{4,64})/,
-    pin: /\bPIN:\s*([A-Za-z0-9]{2,32})/i,
-    sequence: /\b(\d{1,3})\s+of\s+(\d{1,3})\b/i,
-    amount: /\$\s?(\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\d+(?:\.\d{2})?)/,
-    codeValue: /^[A-Za-z0-9][A-Za-z0-9 -]{2,62}[A-Za-z0-9]$/,
-    pinValue: /^[A-Za-z0-9]{2,32}$/
-  };
-  function amountOf(text, re) {
-    const amt = re.exec(text)?.[1];
-    const value = amt ? Number(amt.replace(/,/g, "")) : NaN;
-    return Number.isFinite(value) && value > 0 && value <= 1e4 ? value : null;
-  }
-  function readCard(page, pats = {}) {
-    const p = { ...DEFAULT_PATTERNS, ...pats };
-    const text = page.text ?? "";
-    const cell = (v, ok) => {
-      const t = (v ?? "").trim().replace(/\s+/g, " ");
-      return t && ok.test(t) ? t : null;
-    };
-    const code3 = cell(page.code, p.codeValue) ?? p.code.exec(text)?.[1] ?? null;
-    if (!code3) return null;
-    const pin = cell(page.pin, p.pinValue) ?? p.pin.exec(text)?.[1] ?? null;
-    const seq = p.sequence.exec(page.counter ?? "") ?? p.sequence.exec(text);
     return {
-      index: seq ? Number(seq[1]) : 1,
-      total: seq ? Number(seq[2]) : 1,
-      code: code3,
-      pin,
-      value: amountOf(text, p.amount)
+      refreshed: items.filter((i) => i.status === "ok").length,
+      failed: items.filter((i) => i.status === "failed").length,
+      skipped: items.filter((i) => i.status === "skipped").length,
+      merchants: items
     };
-  }
-  var TITLE_EDGE = /^[\s\-–—:|,.]+|[\s\-–—:|,.]+$/g;
-  var TITLE_SUFFIX = /(?:^|\s)(?:e-?gifts?|gifts?|cards?|digital|codes?)$/i;
-  var TITLE_PREFIX = /^(?:e-?gifts?|digital)(?:\s+(?:gift\s+)?cards?)?\b/i;
-  function titleMerchant(part) {
-    let s = part.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").replace(TITLE_EDGE, "");
-    for (let i = 0; i < 4 && TITLE_SUFFIX.test(s); i++) s = s.replace(TITLE_SUFFIX, "").replace(TITLE_EDGE, "");
-    s = s.replace(TITLE_PREFIX, "").replace(TITLE_EDGE, "");
-    return /[A-Za-z]/.test(s) ? s.slice(0, 80) : "";
-  }
-  function parseCardTitle(title, amount = DEFAULT_PATTERNS.amount) {
-    const t = (title ?? "").replace(/\s+/g, " ").trim();
-    const re = new RegExp(amount.source, amount.flags.replace("g", ""));
-    const m = re.exec(t);
-    if (!m) return null;
-    const value = amountOf(m[0], re);
-    if (value == null) return null;
-    const merchant = titleMerchant(t.slice(0, m.index)) || titleMerchant(t.slice(m.index + m[0].length));
-    return merchant ? { merchant, value } : null;
-  }
-  function titleFor(titles, index, total, amount) {
-    const parsed = titles.map((t) => parseCardTitle(t, amount));
-    if (parsed.length === total) return parsed[index - 1] ?? null;
-    const first = parsed[0];
-    if (!first) return null;
-    return parsed.every((p) => p && p.merchant.toLowerCase() === first.merchant.toLowerCase() && p.value === first.value) ? first : null;
-  }
-  function egiftPostBody(orderId, card, extra = {}) {
-    const body = { orderId, cardNumber: card.code };
-    if (card.pin) body.pin = card.pin;
-    if (extra.title) {
-      body.merchant = extra.title.merchant;
-      body.value = extra.title.value;
-    } else if (card.value != null) body.value = card.value;
-    if (extra.image) body.image = extra.image;
-    return body;
-  }
-  function egiftReport(cards, saved, failure, opened, counts = {}) {
-    const via = { ...opened ? { opened } : {}, ...counts };
-    if (!failure && cards > 0 && saved === cards) return { status: "done", result: { cards, saved, ...via } };
-    return { status: "failed", result: { cards, saved, error: failure ?? "no-cards", ...via } };
   }
 
   // src/lib/egiftPage.ts
@@ -2199,56 +2388,6 @@ product products print pdf qr media store stores package packages delivery deliv
     chrome.debugger.onDetach.addListener((src) => {
       if (src.tabId != null) tabs.delete(src.tabId);
     });
-  }
-
-  // src/background/attention.ts
-  var BASE = "http://127.0.0.1:5931";
-  var SOURCE = "resell-tracker-extension";
-  function challengeRect() {
-    const sel = 'iframe[src*="hcaptcha"],iframe[src*="recaptcha"],iframe[src*="challenges.cloudflare.com"],iframe[src*="_Incapsula_Resource"],iframe[src*="captcha"],.cf-turnstile,.g-recaptcha,.h-captcha,#px-captcha';
-    const el = document.querySelector(sel);
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    if (!r.width || !r.height) return null;
-    return {
-      x: Math.round(window.screenX + r.left),
-      y: Math.round(window.screenY + (window.outerHeight - window.innerHeight) + r.top),
-      w: Math.round(r.width),
-      h: Math.round(r.height)
-    };
-  }
-  function post(path, body) {
-    return Promise.resolve().then(() => fetch(`${BASE}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(2e3) })).then(() => {
-    }, () => {
-    });
-  }
-  var lastNotify = Promise.resolve();
-  function notifyAttention(tabId) {
-    return lastNotify = send(tabId);
-  }
-  async function send(tabId) {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      const host = new URL(tab.url ?? "").hostname.toLowerCase();
-      if (!host) return;
-      const rect = (await chrome.scripting.executeScript({ target: { tabId }, func: challengeRect }).catch(() => null))?.[0]?.result ?? null;
-      await post("/attention", rect ? { source: SOURCE, host, rect } : { source: SOURCE, host });
-    } catch {
-    }
-  }
-  function clearAttention() {
-    return lastNotify.then(() => post("/attention/clear", { source: SOURCE }));
-  }
-
-  // src/background/tabFront.ts
-  async function bringToFront(tabId, ownWindowId) {
-    const t = await chrome.tabs.update(tabId, { active: true });
-    if (t?.windowId == null) return;
-    let own = ownWindowId != null && ownWindowId === t.windowId;
-    if (!own) own = (await chrome.windows.get(t.windowId).catch(() => null))?.state === "minimized";
-    await chrome.windows.update(t.windowId, own ? { focused: true, state: "normal" } : { focused: true }).catch(() => {
-    });
-    void notifyAttention(tabId);
   }
 
   // src/background/egiftRun.ts
@@ -6989,6 +7128,7 @@ product products print pdf qr media store stores package packages delivery deliv
   var CBM_DOMAIN = "cashbackmonitor.com";
   function cbmStoreUrl(merchant, S3) {
     const slug = merchant.toLowerCase().replace(/\s+/g, "-").replace(S3.regex("slugDrop", "g"), "");
+    if (!slug.replace(/-/g, "")) return "";
     return S3.url("store", CBM_DOMAIN, { slug, vendor: encodeURIComponent(merchant) });
   }
 
@@ -7849,11 +7989,7 @@ product products print pdf qr media store stores package packages delivery deliv
             ok = false;
           }
         }
-        const resolve = pendingCbmScrapes.get(merchant);
-        if (resolve) {
-          pendingCbmScrapes.delete(merchant);
-          resolve(ok, rateCount);
-        }
+        cbm.done(merchant, ok, rateCount);
         if (tabId) chrome.tabs.remove(tabId).catch(() => {
         });
       })();
@@ -8164,7 +8300,17 @@ product products print pdf qr media store stores package packages delivery deliv
         } else if (cmd.type === "SYNC_WALMART") result = await runSyncCommand("Walmart");
         else if (cmd.type === "SYNC_BIGSKY") result = await runSyncCommand("BigSkyBuyers");
         else if (cmd.type === "SCRAPE_CBM") result = await runScrapeCbm(base, headers, cmd.payload);
-        else {
+        else if (cmd.type === "REFRESH_PORTAL_RATES") {
+          const merchants = parseRefreshPayload(cmd.payload);
+          if (!merchants) {
+            await patchCommand(base, cmd.id, "failed", headers, { error: "bad payload" });
+            continue;
+          }
+          const report = await runRefreshPortalRates(merchants);
+          const status = report.refreshed > 0 || report.failed === 0 ? "done" : "failed";
+          await patchCommand(base, cmd.id, status, headers, status === "failed" ? { ...report, error: "no store page could be read" } : report);
+          continue;
+        } else {
           await patchCommand(base, cmd.id, "failed", headers, { error: `unknown command ${String(cmd.type).slice(0, 40)}: reload or update the extension` });
           continue;
         }
@@ -8210,7 +8356,16 @@ product products print pdf qr media store stores package packages delivery deliv
       triggerSyncInBackground(platform).then(() => resolve({ ok: true })).catch(reject);
     });
   }
-  var pendingCbmScrapes = /* @__PURE__ */ new Map();
+  var cbm = createCbmScraper();
+  async function runRefreshPortalRates(merchants) {
+    await initScrapeConfig();
+    const S3 = getScrape("cashbackmonitor");
+    return refreshPortalRates(merchants, {
+      storeUrl: (m) => cbmStoreUrl(m, S3),
+      scrape: (m, url) => cbm.scrape(m, url, S3.timeoutsMs.scrapeMs),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms))
+    });
+  }
   async function runScrapeCbm(trackerBase2, headers, rawPayload) {
     let merchants = [];
     if (rawPayload) {
@@ -8226,40 +8381,15 @@ product products print pdf qr media store stores package packages delivery deliv
     if (!merchants.length) return { skipped: true, reason: "no merchants" };
     const results = [];
     await initScrapeConfig();
-    const cbm = getScrape("cashbackmonitor");
+    const S3 = getScrape("cashbackmonitor");
     for (const merchant of merchants) {
-      const url = cbmStoreUrl(merchant, cbm);
+      const url = cbmStoreUrl(merchant, S3);
       if (!url) {
         results.push({ merchant, ok: false, rateCount: 0 });
         continue;
       }
-      const result = await new Promise((resolve) => {
-        let openedTabId;
-        let settled = false;
-        const settle = (val) => {
-          if (settled) return;
-          settled = true;
-          resolve(val);
-        };
-        const timeoutId = setTimeout(() => {
-          pendingCbmScrapes.delete(merchant);
-          if (openedTabId) chrome.tabs.remove(openedTabId).catch(() => {
-          });
-          settle({ ok: false, rateCount: 0 });
-        }, cbm.timeoutsMs.scrapeMs);
-        pendingCbmScrapes.set(merchant, (ok, rateCount) => {
-          clearTimeout(timeoutId);
-          settle({ ok, rateCount });
-        });
-        openPageWindow(url).then((page) => {
-          if (page.tabId) openedTabId = page.tabId;
-        }).catch(() => {
-          clearTimeout(timeoutId);
-          pendingCbmScrapes.delete(merchant);
-          settle({ ok: false, rateCount: 0 });
-        });
-      });
-      results.push({ merchant, ...result });
+      const r = await cbm.scrape(merchant, url, S3.timeoutsMs.scrapeMs);
+      results.push({ merchant, ok: r.ok, rateCount: r.rateCount });
     }
     return { merchants: results };
   }

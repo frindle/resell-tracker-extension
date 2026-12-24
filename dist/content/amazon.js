@@ -167,6 +167,7 @@
             patterns: {
               agentBlock: "unauthorized AI agent|violates Amazon'?s Conditions of Use|automated access",
               refSuffix: "\\/ref=[^/]*\\/?$",
+              personPath: "^/(?:checkpoint|ap|errors)/",
               ordersPath: "^(?:/your-orders/orders|/gp/css/order-history|/gp/your-account/order-history)$",
               detailPath: "^(?:/gp/your-account/order-details|/your-orders/order-details|/gp/css/order-details|/gp/css/summary/edit\\.html)$",
               trackingPath: "^(?:/progress-tracker/package(?:/.*)?|/gp/your-account/ship-track|/gp/css/shiptrack/view\\.html)$"
@@ -622,6 +623,13 @@
     if (S.regex("trackingPath").test(p)) return "tracking";
     return null;
   }
+  function isPersonUrl(rawUrl) {
+    try {
+      return getScrape("amazon").regex("personPath").test(new URL(rawUrl).pathname);
+    } catch {
+      return false;
+    }
+  }
   function isBlockedPage(doc) {
     const S = getScrape("amazon");
     if (doc.querySelector(S.selectors.blockedSignIn)) return true;
@@ -726,7 +734,7 @@
       function capture() {
         const url = location.href;
         const kind = classifyAmazonUrl(url);
-        if (isBlockedPage(document)) {
+        if (isPersonUrl(url) || isBlockedPage(document)) {
           console.log("[Resell Tracker] Amazon page looks like a sign-in or block page; nothing sent.");
           chrome.runtime.sendMessage({ type: "AMAZON_PAGE_BLOCKED", pageId: PAGE_ID }).catch(() => {
           });
@@ -783,7 +791,7 @@
       chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         if (msg?.type !== "AMAZON_CAPTURE_NOW") return void 0;
         const reply = (state) => ({ state, pageId: PAGE_ID, path: location.pathname });
-        if (location.href === lastHandledUrl && lastState) {
+        if (location.href === lastHandledUrl && lastState && lastState !== "blocked") {
           sendResponse(reply(lastState));
           return void 0;
         }
