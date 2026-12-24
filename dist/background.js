@@ -1377,6 +1377,8 @@ product products print pdf qr media store stores package packages delivery deliv
         }
         return { do: "end", outcome: { kind: "blocked" } };
       },
+      /** The outcome when the tab is closed: at a check nobody got past it, so the tracker must hear blocked. */
+      closed: () => atCheck ? { kind: "blocked" } : { kind: "error", message: "tab closed" },
       /** The outcome when the deadline passes. */
       timedOut: (note) => atCheck ? { kind: "blocked" } : { kind: "timeout", note: note ?? judge.note() }
     };
@@ -1491,6 +1493,7 @@ product products print pdf qr media store stores package packages delivery deliv
   var pending = /* @__PURE__ */ new Map();
   var early = /* @__PURE__ */ new Map();
   var runTabId = null;
+  var tabClosed = null;
   var background = false;
   var fillsTracking = false;
   var runWindowId = null;
@@ -1531,7 +1534,7 @@ product products print pdf qr media store stores package packages delivery deliv
       if (!rec) return;
       await forgetRunTab();
       await closePageWindow(asPage(rec));
-      await saveRun("stopped early; tab closed", "error");
+      await saveRun(rec.tabId == null ? "stopped early; tab left open for you" : "stopped early; tab closed", "error");
     } catch {
     }
   }
@@ -1564,8 +1567,11 @@ product products print pdf qr media store stores package packages delivery deliv
           done(step3.outcome);
           return;
         }
-        if (step3?.do === "front") void bringToFront(tabId, runWindowId ?? void 0).catch(() => {
-        });
+        if (step3?.do === "front") {
+          void rememberRunTab();
+          void bringToFront(tabId, runWindowId ?? void 0).catch(() => {
+          });
+        }
         if (step3?.do === "reopen") void chrome.tabs.update(tabId, { url }).catch(() => {
         });
         arm();
@@ -1589,6 +1595,7 @@ product products print pdf qr media store stores package packages delivery deliv
       };
       poke = setTimeout(ask, POKE_FIRST_MS);
       pending.set(tabId, land);
+      tabClosed = () => done(wait.closed());
       const e = early.get(tabId);
       if (e) {
         early.delete(tabId);
@@ -1651,9 +1658,7 @@ product products print pdf qr media store stores package packages delivery deliv
     fetchVisits: fetchVisitPlan
   };
   chrome.tabs.onRemoved.addListener((tabId) => {
-    if (tabId === runTabId) {
-      notifyOutcome(tabId, { kind: "error", message: "tab closed" });
-    }
+    if (isRunTab(tabId)) tabClosed?.();
   });
   var runner = createSyncRunner(deps);
   async function startAmazonRun() {
@@ -1930,7 +1935,7 @@ product products print pdf qr media store stores package packages delivery deliv
 
   // src/lib/portalRefresh.ts
   var REFRESH_GAP_MS = 4e3;
-  var MAX_MERCHANTS = 40;
+  var MAX_MERCHANTS = 85;
   function parseRefreshPayload(payloadJson) {
     let p = null;
     try {
@@ -1947,7 +1952,7 @@ product products print pdf qr media store stores package packages delivery deliv
       seen.add(name2.toLowerCase());
       out.push(name2);
     }
-    return out.slice(0, MAX_MERCHANTS);
+    return out;
   }
   async function refreshPortalRates(merchants, d) {
     const items = [];
@@ -1958,11 +1963,15 @@ product products print pdf qr media store stores package packages delivery deliv
         items.push({ merchant, status: "skipped", rateCount: 0, note: "unknown merchant: no store page" });
         continue;
       }
+      if (opened >= MAX_MERCHANTS) {
+        items.push({ merchant, status: "skipped", rateCount: 0, note: "over the per-run limit" });
+        continue;
+      }
       if (opened++ > 0) await d.sleep(d.gapMs ?? REFRESH_GAP_MS);
       try {
         const r = await d.scrape(merchant, url);
-        if (r.ok) items.push({ merchant, status: "ok", rateCount: r.rateCount });
-        else items.push({ merchant, status: "failed", rateCount: 0, note: r.note ?? "failed" });
+        if (r.ok && r.rateCount > 0) items.push({ merchant, status: "ok", rateCount: r.rateCount });
+        else items.push({ merchant, status: "failed", rateCount: 0, note: r.note ?? "no rates on the page" });
       } catch (e) {
         items.push({ merchant, status: "failed", rateCount: 0, note: String(e).slice(0, 100) });
       }
