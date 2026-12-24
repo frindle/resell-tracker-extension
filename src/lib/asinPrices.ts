@@ -8,9 +8,9 @@ export function asinFromPath(pathname: string): string | null {
   return m ? m[1].toUpperCase() : null;
 }
 
-/** One line per group: the best payout among its deals. */
+/** One line per group: the best payout among its deals, highest first. */
 export function bestPerGroup(prices: AsinPrice[]): { group: string; payout: number }[] {
   const best = new Map<string, number>();
   for (const p of prices) if (p.payout > (best.get(p.group) ?? 0)) best.set(p.group, p.payout);
-  return [...best].map(([group, payout]) => ({ group, payout }));
+  return [...best].map(([group, payout]) => ({ group, payout })).sort((a, b) => b.payout - a.payout);
 }
