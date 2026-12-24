@@ -33,6 +33,16 @@ test('a check page comes to the front once and holds for a person', () => {
   assert.deepEqual(w.timedOut('the tab was still loading'), { kind: 'blocked' });
 });
 
+test('a tab closed at a check ends as blocked; on a normal page it is an error', () => {
+  const w = make();
+  assert.deepEqual(w.closed(), { kind: 'error', message: 'tab closed' });
+  w.reply(r('blocked', 'check'), 3000);
+  assert.deepEqual(w.closed(), { kind: 'blocked' });
+  w.reply(r('busy', 'order'), 60_000);
+  w.reply(r('sent', 'order'), 62_000);
+  assert.deepEqual(w.closed(), { kind: 'error', message: 'tab closed' });
+});
+
 test('once the person is through, the order page gets a normal wait and a full load time', () => {
   const w = make();
   w.reply(r('blocked', 'check'), 3000);

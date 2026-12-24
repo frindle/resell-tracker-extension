@@ -49,6 +49,8 @@ export function createPageWait(waitMs: number, now: number, stalePageId: string 
       // Still not there. A person was just using this tab, so it ends as blocked, which leaves it open.
       return { do: 'end', outcome: { kind: 'blocked' } };
     },
+    /** The outcome when the tab is closed: at a check nobody got past it, so the tracker must hear blocked. */
+    closed: (): PageOutcome => (atCheck ? { kind: 'blocked' } : { kind: 'error', message: 'tab closed' }),
     /** The outcome when the deadline passes. */
     timedOut: (note?: string): PageOutcome => (atCheck ? { kind: 'blocked' } : { kind: 'timeout', note: note ?? judge.note() }),
   };

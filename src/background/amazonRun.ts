@@ -19,6 +19,8 @@ const waitMs = () => getScrape('amazon').timeoutsMs.runWaitMs;
 const pending = new Map<number, (o: PageOutcome, pageId?: string) => void>();
 const early = new Map<number, { outcome: PageOutcome; pageId?: string }>();
 let runTabId: number | null = null;
+// Ends the current wait when the run's tab is closed.
+let tabClosed: (() => void) | null = null;
 // Tracking runs: the minimized window, and whether pages may fill tracking.
 let background = false;
 // Runs that follow Track package links: their pages may fill a blank tracking number.
@@ -36,7 +38,7 @@ const RUN_TAB_KEY = 'amazonRunTab';
 const KEEPALIVE_MS = 20000;
 const store = () => chrome.storage.session ?? chrome.storage.local;
 
-async function rememberRunTab(tabId: number, windowId: number | null) {
+async function rememberRunTab(tabId?: number, windowId?: number | null) {
   try { await store().set({ [RUN_TAB_KEY]: { tabId, windowId } }); } catch { /* best-effort */ }
 }
 async function forgetRunTab() {
@@ -56,7 +58,7 @@ export async function closeOrphanRunTab() {
     if (!rec) return;
     await forgetRunTab();
     await closePageWindow(asPage(rec));
-    await saveRun('stopped early; tab closed', 'error');
+    await saveRun(rec.tabId == null ? 'stopped early; tab left open for you' : 'stopped early; tab closed', 'error');
   } catch { /* best-effort */ }
 }
 
@@ -95,7 +97,10 @@ function expect(tabId: number, url: string): Promise<PageOutcome> {
     const act = (step: WaitStep) => {
       if (settled) return;
       if (step?.do === 'end') { done(step.outcome); return; }
-      if (step?.do === 'front') void bringToFront(tabId, runWindowId ?? undefined).catch(() => {});
+      if (step?.do === 'front') {
+        void rememberRunTab(); // a person is using the tab now: a restarted worker must not close it
+        void bringToFront(tabId, runWindowId ?? undefined).catch(() => {});
+      }
       if (step?.do === 'reopen') void chrome.tabs.update(tabId, { url }).catch(() => {});
       arm();
     };
@@ -116,6 +121,7 @@ function expect(tabId: number, url: string): Promise<PageOutcome> {
     };
     poke = setTimeout(ask, POKE_FIRST_MS);
     pending.set(tabId, land);
+    tabClosed = () => done(wait.closed());
     const e = early.get(tabId);
     if (e) { early.delete(tabId); land(e.outcome, e.pageId); }
   });
@@ -188,9 +194,7 @@ const deps: RunDeps = {
 };
 
 chrome.tabs.onRemoved.addListener(tabId => {
-  if (tabId === runTabId) {
-    notifyOutcome(tabId, { kind: 'error', message: 'tab closed' });
-  }
+  if (isRunTab(tabId)) tabClosed?.();
 });
 
 const runner = createSyncRunner(deps);

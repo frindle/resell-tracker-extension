@@ -3,7 +3,8 @@
 // that opens the page is src/background/cbmScrape.ts.
 
 export const REFRESH_GAP_MS = 4000;
-export const MAX_MERCHANTS = 40;
+// 85 pages at 15 s each plus the gaps is about 27 minutes; the tracker gives up on a command after 30.
+export const MAX_MERCHANTS = 85;
 
 export type RefreshItem =
   | { merchant: string; status: 'ok'; rateCount: number }
@@ -30,7 +31,7 @@ export function parseRefreshPayload(payloadJson: string | null): string[] | null
     seen.add(name.toLowerCase());
     out.push(name);
   }
-  return out.slice(0, MAX_MERCHANTS);
+  return out;
 }
 
 export interface RefreshDeps {
@@ -47,11 +48,12 @@ export async function refreshPortalRates(merchants: string[], d: RefreshDeps): P
   for (const merchant of merchants) {
     const url = merchant ? d.storeUrl(merchant) : '';
     if (!url) { items.push({ merchant, status: 'skipped', rateCount: 0, note: 'unknown merchant: no store page' }); continue; }
+    if (opened >= MAX_MERCHANTS) { items.push({ merchant, status: 'skipped', rateCount: 0, note: 'over the per-run limit' }); continue; }
     if (opened++ > 0) await d.sleep(d.gapMs ?? REFRESH_GAP_MS);
     try {
       const r = await d.scrape(merchant, url);
-      if (r.ok) items.push({ merchant, status: 'ok', rateCount: r.rateCount });
-      else items.push({ merchant, status: 'failed', rateCount: 0, note: r.note ?? 'failed' });
+      if (r.ok && r.rateCount > 0) items.push({ merchant, status: 'ok', rateCount: r.rateCount });
+      else items.push({ merchant, status: 'failed', rateCount: 0, note: r.note ?? 'no rates on the page' });
     } catch (e) {
       items.push({ merchant, status: 'failed', rateCount: 0, note: String(e).slice(0, 100) });
     }

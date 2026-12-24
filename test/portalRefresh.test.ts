@@ -2,7 +2,7 @@
 // Merchants are examples.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRefreshPayload, refreshPortalRates } from '../src/lib/portalRefresh.ts';
+import { MAX_MERCHANTS, parseRefreshPayload, refreshPortalRates } from '../src/lib/portalRefresh.ts';
 import { createCbmScraper } from '../src/background/cbmScrape.ts';
 import { cbmStoreUrl } from '../src/lib/cbmParse.ts';
 import { getScrape } from '../src/lib/scrapeConfig.ts';
@@ -48,6 +48,19 @@ test('a page that fails or throws is reported and the run goes on to the next me
   assert.equal((r.merchants[0] as { note: string }).note, 'page did not report in time');
   assert.match((r.merchants[1] as { note: string }).note, /boom/);
   assert.deepEqual([r.refreshed, r.failed], [1, 2]);
+});
+
+test('pages that load but show no rates are failed, not refreshed', async () => {
+  const r = await reportOf(['A', 'B'], async () => ({ ok: true, rateCount: 0 }));
+  assert.deepEqual([r.refreshed, r.failed], [0, 2]);
+  assert.equal((r.merchants[0] as { note: string }).note, 'no rates on the page');
+});
+
+test('merchants over the per-run limit are reported as skipped, not dropped', async () => {
+  const names = Array.from({ length: MAX_MERCHANTS + 2 }, (_, i) => `M${i}`);
+  const r = await reportOf(parseRefreshPayload(JSON.stringify({ merchants: names }))!, async () => ({ ok: true, rateCount: 1 }));
+  assert.deepEqual([r.refreshed, r.skipped], [MAX_MERCHANTS, 2]);
+  assert.deepEqual(r.merchants.at(-1), { merchant: `M${MAX_MERCHANTS + 1}`, status: 'skipped', rateCount: 0, note: 'over the per-run limit' });
 });
 
 // ── the page window ──
