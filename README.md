@@ -41,6 +41,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.8
+
+- **The "Group payouts" box on Amazon product pages is easier to see.** Larger text on a dark box with a green border, and the group that pays most comes first, in green.
+
 ### 2.3.7
 
 - **Amazon check pages wait for you, in front.** When Amazon shows a sign-in, CAPTCHA or "continue" page (`/checkpoint/`, `/ap/`, `/errors/`), the run brings that page to the front and waits up to 10 minutes. Click through it and the run carries on by itself. It used to stop at once and leave the page in a minimized window, or close it (#95).

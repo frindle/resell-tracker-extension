@@ -11,11 +11,11 @@ test('asinFromPath reads product pages only', () => {
   assert.equal(asinFromPath('/s'), null);
 });
 
-test('bestPerGroup keeps the highest payout of each group', () => {
+test('bestPerGroup keeps the highest payout of each group, best group first', () => {
   const rows = bestPerGroup([
+    { group: 'BG', title: 'c', payout: 41.5, retail: 30 },
     { group: 'BFMR', title: 'a', payout: 40, retail: 30 },
     { group: 'BFMR', title: 'b', payout: 45, retail: null },
-    { group: 'BG', title: 'c', payout: 41.5, retail: 30 },
   ]);
   assert.deepEqual(rows, [{ group: 'BFMR', payout: 45 }, { group: 'BG', payout: 41.5 }]);
 });

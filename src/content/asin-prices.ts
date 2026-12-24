@@ -21,19 +21,20 @@ async function show() {
 
   const box = document.createElement('div');
   box.id = BOX_ID;
-  box.style.cssText = 'position:fixed;top:12px;right:12px;z-index:2147483647;background:#fff;color:#111;border:1px solid #888;border-radius:6px;padding:8px 10px;font:13px/1.4 sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.25)';
+  box.style.cssText = 'position:fixed;top:12px;right:12px;z-index:2147483647;background:#111827;color:#fff;border:3px solid #22c55e;border-radius:10px;padding:14px 18px;font:20px/1.5 sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.45)';
   const head = document.createElement('div');
-  head.style.cssText = 'display:flex;justify-content:space-between;gap:12px;font-weight:600';
+  head.style.cssText = 'display:flex;justify-content:space-between;gap:24px;font-size:15px;color:#d1d5db';
   head.textContent = 'Group payouts';
   const close = document.createElement('button');
   close.textContent = '×';
   close.setAttribute('aria-label', 'Dismiss');
-  close.style.cssText = 'border:0;background:none;cursor:pointer;font-size:16px;line-height:1;padding:0';
+  close.style.cssText = 'border:0;background:none;color:inherit;cursor:pointer;font-size:24px;line-height:1;padding:0 4px';
   close.onclick = () => box.remove();
   head.append(close);
   box.append(head);
-  for (const { group, payout } of rows) {
+  for (const [i, { group, payout }] of rows.entries()) {
     const row = document.createElement('div');
+    if (i === 0) row.style.cssText = 'font-size:26px;font-weight:700;color:#4ade80'; // best payout
     row.textContent = `${group}: $${payout.toFixed(2)} each`;
     box.append(row);
   }
