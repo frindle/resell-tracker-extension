@@ -7,15 +7,20 @@ import { captureDiag } from './diagCapture';
 import { createSyncRunner, formatRunSummary, type PageOutcome, type RunDeps } from '../lib/syncRun';
 import { saveRun, reportRun, fetchVisitPlan } from './amazonCapture';
 import type { Visit } from '../lib/syncRun';
-import { createPokeJudge, shouldForce, shouldForceAny, isStaleOutcome, POKE_FIRST_MS, POKE_EVERY_MS } from '../lib/capturePoke';
+import { shouldForce, shouldForceAny, isStaleOutcome, POKE_FIRST_MS, POKE_EVERY_MS } from '../lib/capturePoke';
+import { createPageWait, type WaitStep } from '../lib/pageHold';
 
 import { getScrape } from '../lib/scrapeConfig';
-import { openVisibleTab } from './pageWindow';
+import { asPage, closePageWindow, openVisibleTab } from './pageWindow';
+import { bringToFront } from './tabFront';
+import { clearAttention } from './attention.ts';
 
 const waitMs = () => getScrape('amazon').timeoutsMs.runWaitMs;
 const pending = new Map<number, (o: PageOutcome, pageId?: string) => void>();
 const early = new Map<number, { outcome: PageOutcome; pageId?: string }>();
 let runTabId: number | null = null;
+// Ends the current wait when the run's tab is closed.
+let tabClosed: (() => void) | null = null;
 // Tracking runs: the minimized window, and whether pages may fill tracking.
 let background = false;
 // Runs that follow Track package links: their pages may fill a blank tracking number.
@@ -33,7 +38,7 @@ const RUN_TAB_KEY = 'amazonRunTab';
 const KEEPALIVE_MS = 20000;
 const store = () => chrome.storage.session ?? chrome.storage.local;
 
-async function rememberRunTab(tabId: number, windowId: number | null) {
+async function rememberRunTab(tabId?: number, windowId?: number | null) {
   try { await store().set({ [RUN_TAB_KEY]: { tabId, windowId } }); } catch { /* best-effort */ }
 }
 async function forgetRunTab() {
@@ -52,19 +57,19 @@ export async function closeOrphanRunTab() {
     const rec = got[RUN_TAB_KEY] as { tabId?: number; windowId?: number | null } | undefined;
     if (!rec) return;
     await forgetRunTab();
-    if (typeof rec.windowId === 'number') await chrome.windows.remove(rec.windowId).catch(() => {});
-    else if (typeof rec.tabId === 'number') await chrome.tabs.remove(rec.tabId).catch(() => {});
-    await saveRun('stopped early; tab closed', 'error');
+    await closePageWindow(asPage(rec));
+    await saveRun(rec.tabId == null ? 'stopped early; tab left open for you' : 'stopped early; tab closed', 'error');
   } catch { /* best-effort */ }
 }
 
 // Waits for the page in the run's tab to be read. The page's own "settled"
 // timer is slowed by the browser while the tab is hidden, so the worker asks
 // the page itself (lib/capturePoke.ts) until an outcome arrives or time is up.
-function expect(tabId: number): Promise<PageOutcome> {
+// A page only a person can get past is brought to the front and waited on (lib/pageHold.ts).
+function expect(tabId: number, url: string): Promise<PageOutcome> {
   return new Promise<PageOutcome>(resolve => {
-    const started = Date.now();
-    const judge = createPokeJudge(lastPageId);
+    const wait = createPageWait(waitMs(), Date.now(), lastPageId);
+    let t: ReturnType<typeof setTimeout>;
     seenPageId = null;
     let settled = false;
     let poke: ReturnType<typeof setTimeout> | null = null;
@@ -73,32 +78,52 @@ function expect(tabId: number): Promise<PageOutcome> {
       settled = true;
       clearTimeout(t);
       if (poke) clearTimeout(poke);
-      if (pending.get(tabId) === done) pending.delete(tabId);
+      if (pending.get(tabId) === land) pending.delete(tabId);
+      if (wait.held) void clearAttention();
       // Whatever this page still sends (its result can arrive after the wait ended) is not the next page's.
-      lastPageId = pageId ?? judge.pageId() ?? seenPageId ?? lastPageId;
+      lastPageId = pageId ?? wait.pageId() ?? seenPageId ?? lastPageId;
       resolve(o);
     };
-    const t = setTimeout(() => {
-      // Say why: still loading, never answered, or sent but not confirmed.
-      chrome.tabs.get(tabId)
-        .then(tab => done({ kind: 'timeout', note: tab.status === 'loading' ? 'the tab was still loading' : judge.note() }))
-        .catch(() => done({ kind: 'timeout', note: judge.note() }));
-    }, waitMs());
+    // The deadline moves when a check shows and again once it is gone.
+    const arm = () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        // Say why: still loading, never answered, or sent but not confirmed.
+        chrome.tabs.get(tabId)
+          .then(tab => done(wait.timedOut(tab.status === 'loading' ? 'the tab was still loading' : undefined)))
+          .catch(() => done(wait.timedOut()));
+      }, Math.max(0, wait.deadline - Date.now()));
+    };
+    const act = (step: WaitStep) => {
+      if (settled) return;
+      if (step?.do === 'end') { done(step.outcome); return; }
+      if (step?.do === 'front') {
+        void rememberRunTab(); // a person is using the tab now: a restarted worker must not close it
+        void bringToFront(tabId, runWindowId ?? undefined).catch(() => {});
+      }
+      if (step?.do === 'reopen') void chrome.tabs.update(tabId, { url }).catch(() => {});
+      arm();
+    };
+    const land = (o: PageOutcome, pageId?: string) => {
+      if (o.kind === 'blocked') act(wait.blocked(Date.now()));
+      else done(o, pageId);
+    };
+    arm();
     const ask = async () => {
       poke = null;
       let answer: unknown = null;
       // Rejects while the page (or its content script) is not there yet: ask again.
-      const elapsed = Date.now() - started;
+      const elapsed = wait.age(Date.now());
       try { answer = await chrome.tabs.sendMessage(tabId, { type: 'AMAZON_CAPTURE_NOW', force: shouldForce(elapsed), forceAny: shouldForceAny(elapsed) }); } catch { /* not ready */ }
       if (settled) return;
-      const outcome = judge.reply(answer);
-      if (outcome) { done(outcome); return; }
-      poke = setTimeout(ask, POKE_EVERY_MS);
+      act(wait.reply(answer, Date.now()));
+      if (!settled) poke = setTimeout(ask, POKE_EVERY_MS);
     };
     poke = setTimeout(ask, POKE_FIRST_MS);
-    pending.set(tabId, done);
+    pending.set(tabId, land);
+    tabClosed = () => done(wait.closed());
     const e = early.get(tabId);
-    if (e) { early.delete(tabId); done(e.outcome, e.pageId); }
+    if (e) { early.delete(tabId); land(e.outcome, e.pageId); }
   });
 }
 
@@ -148,30 +173,28 @@ const deps: RunDeps = {
     runTabId = tab.id;
     lastPageId = null;
     early.delete(tab.id);
-    waiter = expect(tab.id);
+    waiter = expect(tab.id, url);
     await rememberRunTab(tab.id, runWindowId);
     return tab.id;
   },
   async navigate(tabId, url) {
     early.delete(tabId);
-    waiter = expect(tabId);
+    waiter = expect(tabId, url);
     await chrome.tabs.update(tabId, background ? { url } : { url, active: true });
   },
   async waitForOutcome() { return waiter ?? { kind: 'timeout' }; },
   async closeTab(tabId) {
     // The page the run ended on, kept for a failure report (a good run never reads it).
     await captureDiag(tabId);
-    if (runWindowId !== null) await chrome.windows.remove(runWindowId);
-    else await chrome.tabs.remove(tabId);
+    // Only the run's own tab: after a check the window was in front, and a person may have opened tabs in it.
+    await closePageWindow({ tabId });
   },
   sleep: ms => new Promise(r => setTimeout(r, ms)),
   fetchVisits: fetchVisitPlan,
 };
 
 chrome.tabs.onRemoved.addListener(tabId => {
-  if (tabId === runTabId) {
-    notifyOutcome(tabId, { kind: 'error', message: 'tab closed' });
-  }
+  if (isRunTab(tabId)) tabClosed?.();
 });
 
 const runner = createSyncRunner(deps);
