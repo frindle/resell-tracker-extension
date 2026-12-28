@@ -67,9 +67,18 @@ export function merchantFromPath(pathname: string, S: ResolvedScrape): string | 
   return m ? m[1].replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : null;
 }
 
+const storeSlug = (merchant: string, S: ResolvedScrape) => merchant.toLowerCase().replace(/\s+/g, '-').replace(S.regex('slugDrop', 'g'), '');
+
 /** The store page the background opens for a merchant (urls.store with {slug} and {vendor}), or '' when it is not on the site. */
 export function cbmStoreUrl(merchant: string, S: ResolvedScrape): string {
-  const slug = merchant.toLowerCase().replace(/\s+/g, '-').replace(S.regex('slugDrop', 'g'), '');
+  const slug = storeSlug(merchant, S);
   if (!slug.replace(/-/g, '')) return '';
   return S.url('store', CBM_DOMAIN, { slug, vendor: encodeURIComponent(merchant) });
+}
+
+/** The site's own link to a portal's page for a merchant, as its store pages write it (urls.goTo), or ''. */
+export function cbmPortalUrl(portal: string, merchant: string, S: ResolvedScrape): string {
+  const slug = storeSlug(merchant, S);
+  if (!slug.replace(/-/g, '') || !portal.trim()) return '';
+  return S.url('goTo', CBM_DOMAIN, { portal: encodeURIComponent(portal.trim().replace(/\s+/g, '-')), slug });
 }

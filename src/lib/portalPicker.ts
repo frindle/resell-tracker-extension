@@ -1,4 +1,6 @@
+import { cbmPortalUrl, cbmStoreUrl } from './cbmParse.ts';
 import { isTrackingHost, siteForHost } from './groupLinks.ts';
+import type { ResolvedScrape } from './scrapeConfig.ts';
 
 // The portal picker: a small overlay on the merchant tab the extension opened from a buying-group deal click.
 // This file is the pure part (which tabs get it, reading the tracker's answer). Nothing here runs on ordinary
@@ -27,8 +29,18 @@ export function pickerDue(markedAt: number | undefined, url: string | undefined,
   return !isTrackingHost(h) && !siteForHost(h) && !(trackerHost && h === trackerHost.toLowerCase());
 }
 
-export interface PickerRow { portal: string; rate: string; link: string | null; age: string }
-export interface PickerData { merchant: string; rows: PickerRow[] }
+/** `link` is '' only when no address could be built. */
+export interface PickerRow { portal: string; rate: string; note: string; link: string }
+/** `updated` is the newest rate's age; `storeLink` the merchant's page on Cashback Monitor ('' when none). */
+export interface PickerData { merchant: string; updated: string; storeLink: string; rows: PickerRow[] }
+
+/** "1% (10%*)" -> "1%" and a plain note. Cashback Monitor's marks: * = a rate for some members only, ** = the most one order pays. */
+export function splitRate(text: string): { rate: string; note: string } {
+  const m = text.match(/^(.*\S)\s*\(([^()*]+)(\*{0,2})\)$/);
+  if (!m) return { rate: text, note: '' };
+  const [, rate, inner, stars] = m;
+  return { rate, note: stars === '**' ? `${inner} max per order` : stars ? `${inner} for new or subscribed members` : inner };
+}
 
 export function rateAge(ratesAt: unknown, now: number): string {
   const t = typeof ratesAt === 'string' ? Date.parse(ratesAt) : NaN;
@@ -39,18 +51,34 @@ export function rateAge(ratesAt: unknown, now: number): string {
 
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : typeof v === 'number' ? String(v) : '');
 
-/** GET /api/portal-rates/for-host -> {merchant, rates:[{portal, rate, clickUrl, ratesAt}]}. Only the tracker's own list (already best first, ignored portals dropped) is shown; an old tracker without `rates` gives null. */
-export function parsePickerData(body: unknown, now: number): PickerData | null {
+const httpLink = (v: unknown): string => {
+  try { const u = new URL(String(v)); return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : ''; } catch { return ''; }
+};
+
+/**
+ * GET /api/portal-rates/for-host -> {merchant, rates:[{portal, rate, clickUrl, ratesAt}]}. Only the tracker's own list
+ * (already best first, ignored portals dropped) is shown, without rates of zero; an old tracker without `rates` shows
+ * nothing. A saved link wins; every other portal gets Cashback Monitor's link to it.
+ */
+export function parsePickerData(body: unknown, now: number, S: ResolvedScrape): PickerData | null {
   const b = (body && typeof body === 'object' ? body : {}) as { merchant?: unknown; rates?: unknown };
   if (!Array.isArray(b.rates)) return null;
-  const rows: PickerRow[] = [];
-  for (const r of b.rates.slice(0, 20)) {
+  const merchant = str(b.merchant, 80);
+  const kept = b.rates.map(r => {
     const x = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
-    const portal = str(x.portal, 60), rate = str(x.rate, 30);
-    if (!portal || !rate) continue;
-    let link: string | null = null;
-    try { const u = new URL(String(x.clickUrl)); if (u.protocol === 'https:' || u.protocol === 'http:') link = u.toString(); } catch { /* no saved link */ }
-    rows.push({ portal, rate, link, age: rateAge(x.ratesAt, now) });
-  }
-  return rows.length ? { merchant: str(b.merchant, 80), rows } : null;
+    return { portal: str(x.portal, 60), text: str(x.rate, 40), clickUrl: x.clickUrl, ratesAt: x.ratesAt };
+  }).filter(r => r.portal && /[1-9]/.test(r.text)).slice(0, 20);
+  if (!kept.length) return null;
+  const newest = kept.map(r => r.ratesAt).filter(t => typeof t === 'string' && !isNaN(Date.parse(t))).sort((x, y) => Date.parse(y as string) - Date.parse(x as string))[0];
+  const updated = rateAge(newest, now);
+  const rows = kept.map(r => {
+    const { rate, note } = splitRate(r.text);
+    const age = rateAge(r.ratesAt, now);
+    return {
+      portal: r.portal, rate,
+      note: [note, age === updated ? '' : age].filter(Boolean).join(', '),
+      link: httpLink(r.clickUrl) || cbmPortalUrl(r.portal, merchant, S),
+    };
+  });
+  return { merchant, updated, storeLink: cbmStoreUrl(merchant, S), rows };
 }
