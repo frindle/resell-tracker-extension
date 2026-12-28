@@ -1,6 +1,7 @@
 import { dealDestination } from '../lib/groupLinks';
 import { GROUP_TABS_KEY, liveGroupTabs, parsePickerData, pickerDue, type GroupTabs } from '../lib/portalPicker';
 import { showPortalPicker } from '../lib/portalPickerPage';
+import { getScrape, initScrapeConfig } from '../lib/scrapeConfig';
 import { getSettings } from '../lib/storage';
 
 // A buying-group link click: open the clean merchant page, and on a deal link show the portal picker there once it loads.
@@ -66,7 +67,8 @@ export async function maybeShowPicker(tabId: number, status: string | undefined,
   }
   delete marks[String(tabId)];
   await chrome.storage.session.set({ [GROUP_TABS_KEY]: marks });
-  const data = parsePickerData(await trackerGet(`/api/portal-rates/for-host?host=${encodeURIComponent(new URL(url!).hostname.toLowerCase())}`), now);
+  await initScrapeConfig();
+  const data = parsePickerData(await trackerGet(`/api/portal-rates/for-host?host=${encodeURIComponent(new URL(url!).hostname.toLowerCase())}`), now, getScrape('cashbackmonitor'));
   if (!data) return;
   await chrome.scripting.executeScript({ target: { tabId }, func: showPortalPicker, args: [data] }).catch(() => {});
 }

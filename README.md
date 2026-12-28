@@ -41,6 +41,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.9
+
+- The portal rates box on a store page now shows the five best portals (the rest behind "Show more"), every row opens its portal in a new tab, and zero rates are gone. Portals without a saved link use Cashback Monitor's own link; the box also links to the store's page there.
+
 ### 2.3.8
 
 - **The "Group payouts" box on Amazon product pages is easier to see.** Larger text on a dark box with a green border, and the group that pays most comes first, in green.

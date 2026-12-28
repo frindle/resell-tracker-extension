@@ -487,7 +487,8 @@
               slugDrop: "[^a-z0-9-]"
             },
             urls: {
-              store: "https://www.cashbackmonitor.com/cashback-store/{slug}/?vendor={vendor}"
+              store: "https://www.cashbackmonitor.com/cashback-store/{slug}/?vendor={vendor}",
+              goTo: "https://www.cashbackmonitor.com/go-to/{portal}/{slug}/"
             },
             timeoutsMs: {
               scrapeMs: 15e3

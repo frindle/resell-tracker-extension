@@ -477,7 +477,8 @@ product products print pdf qr media store stores package packages delivery deliv
           slugDrop: "[^a-z0-9-]"
         },
         urls: {
-          store: "https://www.cashbackmonitor.com/cashback-store/{slug}/?vendor={vendor}"
+          store: "https://www.cashbackmonitor.com/cashback-store/{slug}/?vendor={vendor}",
+          goTo: "https://www.cashbackmonitor.com/go-to/{portal}/{slug}/"
         },
         timeoutsMs: {
           scrapeMs: 15e3
@@ -7135,10 +7136,16 @@ product products print pdf qr media store stores package packages delivery deliv
 
   // src/lib/cbmParse.ts
   var CBM_DOMAIN = "cashbackmonitor.com";
+  var storeSlug = (merchant, S3) => merchant.toLowerCase().replace(/\s+/g, "-").replace(S3.regex("slugDrop", "g"), "");
   function cbmStoreUrl(merchant, S3) {
-    const slug = merchant.toLowerCase().replace(/\s+/g, "-").replace(S3.regex("slugDrop", "g"), "");
+    const slug = storeSlug(merchant, S3);
     if (!slug.replace(/-/g, "")) return "";
     return S3.url("store", CBM_DOMAIN, { slug, vendor: encodeURIComponent(merchant) });
+  }
+  function cbmPortalUrl(portal, merchant, S3) {
+    const slug = storeSlug(merchant, S3);
+    if (!slug.replace(/-/g, "") || !portal.trim()) return "";
+    return S3.url("goTo", CBM_DOMAIN, { portal: encodeURIComponent(portal.trim().replace(/\s+/g, "-")), slug });
   }
 
   // src/lib/bigsky.ts
@@ -7412,6 +7419,12 @@ product products print pdf qr media store stores package packages delivery deliv
     const h = u.hostname.toLowerCase();
     return !isTrackingHost(h) && !siteForHost(h) && !(trackerHost && h === trackerHost.toLowerCase());
   }
+  function splitRate(text) {
+    const m = text.match(/^(.*\S)\s*\(([^()*]+)(\*{0,2})\)$/);
+    if (!m) return { rate: text, note: "" };
+    const [, rate, inner, stars] = m;
+    return { rate, note: stars === "**" ? `${inner} max per order` : stars ? `${inner} for new or subscribed members` : inner };
+  }
   function rateAge(ratesAt, now) {
     const t = typeof ratesAt === "string" ? Date.parse(ratesAt) : NaN;
     if (isNaN(t)) return "age unknown";
@@ -7419,23 +7432,36 @@ product products print pdf qr media store stores package packages delivery deliv
     return d <= 0 ? "today" : d === 1 ? "1 day old" : `${d} days old`;
   }
   var str3 = (v, max) => typeof v === "string" ? v.trim().slice(0, max) : typeof v === "number" ? String(v) : "";
-  function parsePickerData(body, now) {
+  var httpLink = (v) => {
+    try {
+      const u = new URL(String(v));
+      return u.protocol === "https:" || u.protocol === "http:" ? u.toString() : "";
+    } catch {
+      return "";
+    }
+  };
+  function parsePickerData(body, now, S3) {
     const b = body && typeof body === "object" ? body : {};
     if (!Array.isArray(b.rates)) return null;
-    const rows = [];
-    for (const r of b.rates.slice(0, 20)) {
+    const merchant = str3(b.merchant, 80);
+    const kept = b.rates.map((r) => {
       const x = r && typeof r === "object" ? r : {};
-      const portal = str3(x.portal, 60), rate = str3(x.rate, 30);
-      if (!portal || !rate) continue;
-      let link = null;
-      try {
-        const u = new URL(String(x.clickUrl));
-        if (u.protocol === "https:" || u.protocol === "http:") link = u.toString();
-      } catch {
-      }
-      rows.push({ portal, rate, link, age: rateAge(x.ratesAt, now) });
-    }
-    return rows.length ? { merchant: str3(b.merchant, 80), rows } : null;
+      return { portal: str3(x.portal, 60), text: str3(x.rate, 40), clickUrl: x.clickUrl, ratesAt: x.ratesAt };
+    }).filter((r) => r.portal && /[1-9]/.test(r.text)).slice(0, 20);
+    if (!kept.length) return null;
+    const newest = kept.map((r) => r.ratesAt).filter((t) => typeof t === "string" && !isNaN(Date.parse(t))).sort((x, y) => Date.parse(y) - Date.parse(x))[0];
+    const updated = rateAge(newest, now);
+    const rows = kept.map((r) => {
+      const { rate, note } = splitRate(r.text);
+      const age = rateAge(r.ratesAt, now);
+      return {
+        portal: r.portal,
+        rate,
+        note: [note, age === updated ? "" : age].filter(Boolean).join(", "),
+        link: httpLink(r.clickUrl) || cbmPortalUrl(r.portal, merchant, S3)
+      };
+    });
+    return { merchant, updated, storeLink: cbmStoreUrl(merchant, S3), rows };
   }
 
   // src/lib/portalPickerPage.ts
@@ -7446,32 +7472,62 @@ product products print pdf qr media store stores package packages delivery deliv
     host.style.cssText = "all:initial;position:fixed;top:12px;right:12px;z-index:2147483647;";
     const root = host.attachShadow({ mode: "closed" });
     const style = document.createElement("style");
-    style.textContent = ".box{font:13px/1.4 system-ui,sans-serif;color:#111;background:#fff;border:1px solid #bbb;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.25);width:300px;padding:10px}.top{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:6px}button{font:inherit;border:0;background:none;cursor:pointer;color:#555;font-size:16px}a,.na{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;text-decoration:none;color:#111}a:hover{background:#eef4ff}.na{color:#888}small{display:block;color:#777;font-size:11px}b{white-space:nowrap}";
+    style.textContent = ".box{font:13px/1.4 system-ui,sans-serif;color:#111;background:#fff;border:1px solid #bbb;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.25);width:300px;max-height:calc(100vh - 24px);overflow:auto;box-sizing:border-box;padding:10px}.top{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:6px}button{font:inherit;border:0;background:none;cursor:pointer;color:#555;font-size:16px}a,.row{display:flex;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;text-decoration:none;color:#111}a:hover,a:focus-visible{background:#eef4ff}small{display:block;color:#666;font-size:11px}b{white-space:nowrap}.more,.all{display:block;width:100%;box-sizing:border-box;padding:6px 8px;font-size:12px;text-align:left;color:#1a56c4}";
     const box = document.createElement("div");
     box.className = "box";
     const top = document.createElement("div");
     top.className = "top";
     const title = document.createElement("span");
     title.textContent = "Portal rates" + (data.merchant ? " for " + data.merchant : "");
+    const updated = document.createElement("small");
+    updated.textContent = data.updated === "today" ? "Updated today" : "Rates: " + data.updated;
+    title.append(updated);
     const close = document.createElement("button");
     close.textContent = "\xD7";
     close.title = "Dismiss";
     close.addEventListener("click", () => host.remove());
     top.append(title, close);
     box.append(top);
-    for (const r of data.rows) {
-      const row = document.createElement(r.link ? "a" : "div");
-      if (r.link) row.href = r.link;
-      else row.className = "na";
+    const link = (href) => {
+      const a = document.createElement("a");
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.referrerPolicy = "origin";
+      return a;
+    };
+    const rows = data.rows.map((r) => {
+      const row = r.link ? link(r.link) : document.createElement("div");
+      row.className = "row";
       const left = document.createElement("span");
       left.textContent = r.portal;
-      const note = document.createElement("small");
-      note.textContent = (r.link ? "" : "no saved link \xB7 ") + r.age;
-      left.append(note);
+      if (r.note) {
+        const note = document.createElement("small");
+        note.textContent = r.note;
+        left.append(note);
+      }
       const rate = document.createElement("b");
       rate.textContent = r.rate;
       row.append(left, rate);
-      box.append(row);
+      return row;
+    });
+    const rest = rows.slice(5);
+    box.append(...rows.slice(0, 5));
+    if (rest.length) {
+      const more = document.createElement("button");
+      more.className = "more";
+      more.textContent = "Show " + rest.length + " more";
+      more.addEventListener("click", () => {
+        more.replaceWith(...rest);
+        rest[0].focus();
+      });
+      box.append(more);
+    }
+    if (data.storeLink) {
+      const all = link(data.storeLink);
+      all.className = "all";
+      all.textContent = "All rates on Cashback Monitor";
+      box.append(all);
     }
     root.append(style, box);
     document.documentElement.append(host);
@@ -7546,7 +7602,8 @@ product products print pdf qr media store stores package packages delivery deliv
     }
     delete marks[String(tabId)];
     await chrome.storage.session.set({ [GROUP_TABS_KEY]: marks });
-    const data = parsePickerData(await trackerGet(`/api/portal-rates/for-host?host=${encodeURIComponent(new URL(url).hostname.toLowerCase())}`), now);
+    await initScrapeConfig();
+    const data = parsePickerData(await trackerGet(`/api/portal-rates/for-host?host=${encodeURIComponent(new URL(url).hostname.toLowerCase())}`), now, getScrape("cashbackmonitor"));
     if (!data) return;
     await chrome.scripting.executeScript({ target: { tabId }, func: showPortalPicker, args: [data] }).catch(() => {
     });
