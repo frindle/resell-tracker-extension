@@ -41,6 +41,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.10
+
+- **BuyingGroup sign-ins reach the tracker by themselves.** When the tracker's own BuyingGroup session has stopped working, open buyinggroup.com and sign in as usual: the extension passes that session on. It does nothing while the tracker's session still works.
+
 ### 2.3.9
 
 - The portal rates box on a store page now shows the five best portals (the rest behind "Show more"), every row opens its portal in a new tab, and zero rates are gone. Portals without a saved link use Cashback Monitor's own link; the box also links to the store's page there.

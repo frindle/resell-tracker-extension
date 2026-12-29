@@ -7609,6 +7609,34 @@ product products print pdf qr media store stores package packages delivery deliv
     });
   }
 
+  // src/lib/bgSession.ts
+  function isBgSite(url) {
+    try {
+      const { protocol, hostname } = new URL(url ?? "");
+      return protocol === "https:" && (hostname === "buyinggroup.com" || hostname.endsWith(".buyinggroup.com"));
+    } catch {
+      return false;
+    }
+  }
+  var RECHECK_MS = 6e4;
+  function createBgSessionHandover() {
+    let fineUntil = 0;
+    let sent = "";
+    return async ({ call, readToken, now = Date.now }) => {
+      if (now() < fineUntil) return "skipped";
+      const token = await readToken();
+      if (!token || token === sent) return "skipped";
+      const status = await call("GET");
+      if (!status?.ok) return "skipped";
+      if ((await status.json()).state === "ok") {
+        fineUntil = now() + RECHECK_MS;
+        return "skipped";
+      }
+      sent = token;
+      return (await call("POST", { refresh: token }))?.ok ? "sent" : "refused";
+    };
+  }
+
   // src/background/index.ts
   var ICON_PATHS_CHROME = { 16: "icons/icon16.png", 32: "icons/icon32.png", 48: "icons/icon48.png", 128: "icons/icon128.png" };
   var ICON_PATH_FIREFOX = "icons/icon.svg";
@@ -8168,8 +8196,29 @@ product products print pdf qr media store stores package packages delivery deliv
       return false;
     }
   }
+  var handOverBgSession = createBgSessionHandover();
+  async function offerBgSession(tabId) {
+    const { trackerUrl, apiKey, extensionSecret, userId } = await Promise.resolve().then(() => (init_storage(), storage_exports)).then((m) => m.getSettings());
+    const outcome = await handOverBgSession({
+      readToken: async () => (await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => localStorage.getItem("refresh_token")
+      }))[0]?.result ?? null,
+      call: async (method, body) => {
+        if (!trackerUrl || !userId) return null;
+        const headers = { "X-Extension-User-Id": userId, "X-Extension-Browser": isFirefox ? "firefox" : "chrome" };
+        if (apiKey) headers["X-API-Key"] = apiKey;
+        if (extensionSecret) headers["X-Extension-Secret"] = extensionSecret;
+        if (body) headers["Content-Type"] = "application/json";
+        return fetch(`${trackerUrl.replace(/\/$/, "")}/api/buyinggroup/session`, { method, headers, body: body && JSON.stringify(body) });
+      }
+    });
+    if (outcome !== "skipped") console.log(`[bg] BuyingGroup sign-in ${outcome === "sent" ? "handed to the tracker" : "refused by the tracker"}`);
+  }
   chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
     maybeShowPicker(tabId, info.status, tab.url).catch(() => {
+    });
+    if (info.status === "complete" && isBgSite(tab.url)) offerBgSession(tabId).catch(() => {
     });
     if (!tab.url) return;
     if (info.status !== "loading" && info.status !== "complete") return;
