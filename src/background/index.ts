@@ -30,6 +30,7 @@ import { localPairingStore, stepPairing } from '../lib/pairing';
 import { savePaired } from '../lib/storage';
 import { syncGroupLinkScripts } from '../lib/groupLinkScripts';
 import { maybeShowPicker, openGroupLink } from './groupDeal';
+import { createBgSessionHandover, isBgSite } from '../lib/bgSession';
 
 const ICON_PATHS_CHROME = { 16: 'icons/icon16.png', 32: 'icons/icon32.png', 48: 'icons/icon48.png', 128: 'icons/icon128.png' };
 const ICON_PATH_FIREFOX = 'icons/icon.svg';
@@ -671,8 +672,29 @@ function urlMatchesPattern(tabUrl: string, pattern: string): boolean {
   } catch { return false; }
 }
 
+const handOverBgSession = createBgSessionHandover();
+
+async function offerBgSession(tabId: number) {
+  const { trackerUrl, apiKey, extensionSecret, userId } = await import('../lib/storage').then(m => m.getSettings());
+  const outcome = await handOverBgSession({
+    readToken: async () => (await chrome.scripting.executeScript({
+      target: { tabId }, func: () => localStorage.getItem('refresh_token'),
+    }))[0]?.result ?? null,
+    call: async (method, body) => {
+      if (!trackerUrl || !userId) return null;
+      const headers: Record<string, string> = { 'X-Extension-User-Id': userId, 'X-Extension-Browser': isFirefox ? 'firefox' : 'chrome' };
+      if (apiKey) headers['X-API-Key'] = apiKey;
+      if (extensionSecret) headers['X-Extension-Secret'] = extensionSecret;
+      if (body) headers['Content-Type'] = 'application/json';
+      return fetch(`${trackerUrl.replace(/\/$/, '')}/api/buyinggroup/session`, { method, headers, body: body && JSON.stringify(body) });
+    },
+  });
+  if (outcome !== 'skipped') console.log(`[bg] BuyingGroup sign-in ${outcome === 'sent' ? 'handed to the tracker' : 'refused by the tracker'}`);
+}
+
 chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   maybeShowPicker(tabId, info.status, tab.url).catch(() => {});
+  if (info.status === 'complete' && isBgSite(tab.url)) offerBgSession(tabId).catch(() => {});
   if (!tab.url) return;
   // Inject at 'loading' to wrap fetch/XHR before page scripts fire; retry at 'complete' as fallback
   if (info.status !== 'loading' && info.status !== 'complete') return;
