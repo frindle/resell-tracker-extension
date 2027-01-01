@@ -7609,17 +7609,17 @@ product products print pdf qr media store stores package packages delivery deliv
     });
   }
 
-  // src/lib/bgSession.ts
-  function isBgSite(url) {
+  // src/lib/sessionHandover.ts
+  function isSite(url, domain) {
     try {
       const { protocol, hostname } = new URL(url ?? "");
-      return protocol === "https:" && (hostname === "buyinggroup.com" || hostname.endsWith(".buyinggroup.com"));
+      return protocol === "https:" && (hostname === domain || hostname.endsWith(`.${domain}`));
     } catch {
       return false;
     }
   }
   var RECHECK_MS = 6e4;
-  function createBgSessionHandover() {
+  function createSessionHandover(field2) {
     let fineUntil = 0;
     let sent = "";
     return async ({ call, readToken, now = Date.now }) => {
@@ -7633,8 +7633,11 @@ product products print pdf qr media store stores package packages delivery deliv
         return "skipped";
       }
       sent = token;
-      return (await call("POST", { refresh: token }))?.ok ? "sent" : "refused";
+      return (await call("POST", { [field2]: token }))?.ok ? "sent" : "refused";
     };
+  }
+  function sessionCookie(cookies) {
+    return cookies.filter((c) => /session/i.test(c.name)).map((c) => `${c.name}=${c.value}`).join("; ") || null;
   }
 
   // src/background/index.ts
@@ -8196,29 +8199,36 @@ product products print pdf qr media store stores package packages delivery deliv
       return false;
     }
   }
-  var handOverBgSession = createBgSessionHandover();
-  async function offerBgSession(tabId) {
+  var handOverBg = createSessionHandover("refresh");
+  var handOverBigSky = createSessionHandover("cookie");
+  async function offerSession(site, handOver, readToken) {
     const { trackerUrl, apiKey, extensionSecret, userId } = await Promise.resolve().then(() => (init_storage(), storage_exports)).then((m) => m.getSettings());
-    const outcome = await handOverBgSession({
-      readToken: async () => (await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => localStorage.getItem("refresh_token")
-      }))[0]?.result ?? null,
+    const outcome = await handOver({
+      readToken,
       call: async (method, body) => {
         if (!trackerUrl || !userId) return null;
         const headers = { "X-Extension-User-Id": userId, "X-Extension-Browser": isFirefox ? "firefox" : "chrome" };
         if (apiKey) headers["X-API-Key"] = apiKey;
         if (extensionSecret) headers["X-Extension-Secret"] = extensionSecret;
         if (body) headers["Content-Type"] = "application/json";
-        return fetch(`${trackerUrl.replace(/\/$/, "")}/api/buyinggroup/session`, { method, headers, body: body && JSON.stringify(body) });
+        return fetch(`${trackerUrl.replace(/\/$/, "")}/api/${site}/session`, { method, headers, body: body && JSON.stringify(body) });
       }
     });
-    if (outcome !== "skipped") console.log(`[bg] BuyingGroup sign-in ${outcome === "sent" ? "handed to the tracker" : "refused by the tracker"}`);
+    if (outcome !== "skipped") console.log(`[bg] ${site} sign-in ${outcome === "sent" ? "handed to the tracker" : "refused by the tracker"}`);
+  }
+  function offerTabSession(tabId, url) {
+    if (isSite(url, "buyinggroup.com")) {
+      return offerSession("buyinggroup", handOverBg, async () => (await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => localStorage.getItem("refresh_token")
+      }))[0]?.result ?? null);
+    }
+    if (isSite(url, BIGSKY_DOMAIN)) return offerSession("bigsky", handOverBigSky, async () => sessionCookie(await chrome.cookies.getAll({ url })));
   }
   chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
     maybeShowPicker(tabId, info.status, tab.url).catch(() => {
     });
-    if (info.status === "complete" && isBgSite(tab.url)) offerBgSession(tabId).catch(() => {
+    if (info.status === "complete") offerTabSession(tabId, tab.url)?.catch(() => {
     });
     if (!tab.url) return;
     if (info.status !== "loading" && info.status !== "complete") return;
