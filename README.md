@@ -41,6 +41,10 @@ The `/api/import` endpoint needs to accept a `trackingNumbers` array on each ord
 
 ## Changelog
 
+### 2.3.11
+
+- **BigSky sign-ins reach the tracker by themselves.** BigSky now wants a CAPTCHA before it emails a sign-in code. When the tracker's BigSky session is about to run out, opening bigskybuyers.com while signed in hands that session over, as BuyingGroup's already is. Needs the new `cookies` permission.
+
 ### 2.3.10
 
 - **BuyingGroup sign-ins reach the tracker by themselves.** When the tracker's own BuyingGroup session has stopped working, open buyinggroup.com and sign in as usual: the extension passes that session on. It does nothing while the tracker's session still works.

@@ -30,7 +30,7 @@ import { localPairingStore, stepPairing } from '../lib/pairing';
 import { savePaired } from '../lib/storage';
 import { syncGroupLinkScripts } from '../lib/groupLinkScripts';
 import { maybeShowPicker, openGroupLink } from './groupDeal';
-import { createBgSessionHandover, isBgSite } from '../lib/bgSession';
+import { createSessionHandover, isSite, sessionCookie } from '../lib/sessionHandover';
 
 const ICON_PATHS_CHROME = { 16: 'icons/icon16.png', 32: 'icons/icon32.png', 48: 'icons/icon48.png', 128: 'icons/icon128.png' };
 const ICON_PATH_FIREFOX = 'icons/icon.svg';
@@ -672,29 +672,39 @@ function urlMatchesPattern(tabUrl: string, pattern: string): boolean {
   } catch { return false; }
 }
 
-const handOverBgSession = createBgSessionHandover();
+const handOverBg = createSessionHandover('refresh');
+const handOverBigSky = createSessionHandover('cookie');
 
-async function offerBgSession(tabId: number) {
+async function offerSession(site: 'buyinggroup' | 'bigsky', handOver: ReturnType<typeof createSessionHandover>, readToken: () => Promise<string | null>) {
   const { trackerUrl, apiKey, extensionSecret, userId } = await import('../lib/storage').then(m => m.getSettings());
-  const outcome = await handOverBgSession({
-    readToken: async () => (await chrome.scripting.executeScript({
-      target: { tabId }, func: () => localStorage.getItem('refresh_token'),
-    }))[0]?.result ?? null,
+  const outcome = await handOver({
+    readToken,
     call: async (method, body) => {
       if (!trackerUrl || !userId) return null;
       const headers: Record<string, string> = { 'X-Extension-User-Id': userId, 'X-Extension-Browser': isFirefox ? 'firefox' : 'chrome' };
       if (apiKey) headers['X-API-Key'] = apiKey;
       if (extensionSecret) headers['X-Extension-Secret'] = extensionSecret;
       if (body) headers['Content-Type'] = 'application/json';
-      return fetch(`${trackerUrl.replace(/\/$/, '')}/api/buyinggroup/session`, { method, headers, body: body && JSON.stringify(body) });
+      return fetch(`${trackerUrl.replace(/\/$/, '')}/api/${site}/session`, { method, headers, body: body && JSON.stringify(body) });
     },
   });
-  if (outcome !== 'skipped') console.log(`[bg] BuyingGroup sign-in ${outcome === 'sent' ? 'handed to the tracker' : 'refused by the tracker'}`);
+  if (outcome !== 'skipped') console.log(`[bg] ${site} sign-in ${outcome === 'sent' ? 'handed to the tracker' : 'refused by the tracker'}`);
+}
+
+/** A signed-in tab of a site whose sign-in wants a CAPTCHA: offer its session to the tracker. */
+function offerTabSession(tabId: number, url: string | undefined) {
+  if (isSite(url, 'buyinggroup.com')) {
+    return offerSession('buyinggroup', handOverBg, async () => (await chrome.scripting.executeScript({
+      target: { tabId }, func: () => localStorage.getItem('refresh_token'),
+    }))[0]?.result ?? null);
+  }
+  // BigSky's session cookie is hidden from pages (HttpOnly), so only the cookies permission can read it.
+  if (isSite(url, BIGSKY_DOMAIN)) return offerSession('bigsky', handOverBigSky, async () => sessionCookie(await chrome.cookies.getAll({ url })));
 }
 
 chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   maybeShowPicker(tabId, info.status, tab.url).catch(() => {});
-  if (info.status === 'complete' && isBgSite(tab.url)) offerBgSession(tabId).catch(() => {});
+  if (info.status === 'complete') offerTabSession(tabId, tab.url)?.catch(() => {});
   if (!tab.url) return;
   // Inject at 'loading' to wrap fetch/XHR before page scripts fire; retry at 'complete' as fallback
   if (info.status !== 'loading' && info.status !== 'complete') return;
