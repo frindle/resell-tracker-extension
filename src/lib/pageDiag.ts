@@ -23,12 +23,12 @@ const MAX_READ = 2000;
 
 /** Words a page shows that say what it is (buttons, steps, errors). Lowercase. Anything else becomes <w>. */
 const UI_WORDS = new Set(`
-a about account add address all amazon an and are as at back bag buy by cancel cancelled captcha card cards cart carrier
+a about access account activate add address all amazon an and are as at back bag buy by cancel cancelled captcha card cards cart carrier
 change check checkout click close code complete confirm contact continue copy costco create deliver delivered delivery
 details done download drop dropoff edit email enter error estimated exception expected fedex for from gift go help here
 history home how if image in info is it item items label labels left link load loading log login manage my need new
-next no not of off on open or order orders out package page password pay payment pending pickup please print privacy
-problem qr question questions receipt redeem refund remove replace request required resend reset retry return returns
+next no not number of off on open or order orders out package page password pay payment pending pickup please print privacy
+problem qr question questions receipt redeem refund remove replace request required resend reset retry return returns reveal
 review rma save search secure see select send service shipment shipped shipping sign signin signout sorry status step
 submit support terms thank thanks the this to today track tracker tracking try unable update ups usps use verify view
 visit wait we welcome what when where which with yes you your

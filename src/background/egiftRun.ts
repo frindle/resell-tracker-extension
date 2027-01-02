@@ -123,6 +123,8 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
   let failure: EgiftFailure | null = null;
   let opened: EgiftOpened | undefined;
   let camera: ReturnType<typeof cardCamera> | null = null;
+  /** The tab showing the cards, once Access eGift opened one. */
+  let cardTab: number | null = null;
   const counts: Required<EgiftCounts> = { images: 0, named: 0, mismatched: 0 };
   /** Tabs left at a bot check: not closed at the end. */
   const keepTabs = new Set<number>();
@@ -158,7 +160,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
 
     // Access eGift opens the cards in a new tab; a script's click may have that tab blocked, so a
     // second click keeps it in this tab.
-    let cardTab = tabId;
+    cardTab = tabId;
     if (!card(list.hit)) {
       step = 'open';
       tabs = watchNewTabs(tabId);
@@ -227,7 +229,7 @@ export async function runEgiftOrder(base: string, headers: Record<string, string
   } finally {
     clearInterval(keep);
     // A run that ended badly: the page on screen, taken before its tab closes.
-    if (failure || !saved) await captureDiag(tabId);
+    if (failure || !saved) await captureDiag(cardTab ?? tabId);
     if (camera) await camera.close().catch(() => {});
     if (tabs) {
       tabs.stop();
